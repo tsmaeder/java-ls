@@ -22,8 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
 
 import ch.castleridge.javals.indexing.IndexTestUtils;
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.SourceTypeEntry;
@@ -84,14 +82,12 @@ class TurbineSourceIndexerSmokeTest {
         assertTrue(Arrays.stream(hello.methods()).anyMatch(method -> method.name().equals("<init>")));
         assertNotNull(IndexTestUtils.get(index, "p/Hello$Nested"));
 
-        IdentifierBloomFilter bloom = index.bloomFilters().stream()
-                .filter(entry -> RESOURCE_PATH.equals(entry.resourcePath()))
-                .map(BloomEntry::filter)
-                .findFirst()
-                .orElseThrow();
-        assertTrue(bloom.mightContain("println"));
-        assertTrue(bloom.mightContain("values"));
-        assertFalse(bloom.mightContain("definitelyNotInThisFile"));
+        assertTrue(index.resourcesContaining("println").stream()
+                .anyMatch(r -> RESOURCE_PATH.equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("values").stream()
+                .anyMatch(r -> RESOURCE_PATH.equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("definitelyNotInThisFile").stream()
+                .noneMatch(r -> RESOURCE_PATH.equals(r.resourcePath())));
     }
 
     @Test

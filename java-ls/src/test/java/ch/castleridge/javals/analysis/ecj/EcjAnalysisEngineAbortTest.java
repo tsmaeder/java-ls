@@ -29,8 +29,7 @@ import ch.castleridge.javals.analysis.AnalysisSession;
 import ch.castleridge.javals.analysis.ResolvedSymbol;
 import ch.castleridge.javals.classpath.ClasspathOrder;
 import ch.castleridge.javals.classpath.UriClasspathEntry;
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.ModuleEntry;
@@ -110,13 +109,20 @@ class EcjAnalysisEngineAbortTest {
         }
 
         @Override
-        public void registerBloom(String sourceUri, String resourcePath, IdentifierBloomFilter filter) {
-            delegate.registerBloom(sourceUri, resourcePath, filter);
+        public void registerIdentifiers(String sourceUri, String resourcePath,
+                Collection<? extends CharSequence> names) {
+            delegate.registerIdentifiers(sourceUri, resourcePath, names);
         }
 
         @Override
-        public List<BloomEntry> bloomFilters() {
-            return delegate.bloomFilters();
+        public List<IdentifierResource> resourcesContaining(String simpleName) {
+            return delegate.resourcesContaining(simpleName);
+        }
+
+        @Override
+        public void forEachIdentifierRegistration(
+                java.util.function.BiConsumer<IdentifierResource, Collection<String>> consumer) {
+            delegate.forEachIdentifierRegistration(consumer);
         }
 
         @Override

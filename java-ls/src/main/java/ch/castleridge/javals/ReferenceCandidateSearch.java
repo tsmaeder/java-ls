@@ -17,7 +17,7 @@ import java.util.function.Function;
 import ch.castleridge.javals.analysis.AttachedSource;
 import ch.castleridge.javals.ast.SymbolKey;
 import ch.castleridge.javals.classpath.ClasspathOrder;
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.index.Index;
 
 /**
@@ -57,9 +57,9 @@ final class ReferenceCandidateSearch {
             String originContainer = ReferenceOriginVisibility.originContainer(
                     classPathFor.apply(queryUri), key.originResourceUri().orElse(null));
             Map<String, Boolean> visibleByContainer = new HashMap<>();
-            for (BloomEntry entry : index.bloomFilters()) {
+            for (IdentifierResource entry : index.resourcesContaining(simpleName)) {
                 String path = entry.resourcePath();
-                if (path == null || !entry.filter().mightContain(simpleName)) continue;
+                if (path == null) continue;
                 if (!searchScope.include(entry.sourceUri(), path)) continue;
                 String candidateUri = null;
                 if (path.endsWith(".java")) {

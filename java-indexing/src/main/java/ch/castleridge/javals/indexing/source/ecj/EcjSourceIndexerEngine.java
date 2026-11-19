@@ -146,9 +146,9 @@ final class EcjSourceIndexerEngine {
 
         if (resourceUriStr != null) {
             try {
-                into.registerBloom(sourceUri, resourcePath, EcjIdentifierCollector.collectAndBuild(unit));
+                into.registerIdentifiers(sourceUri, resourcePath, EcjIdentifierCollector.collect(unit));
             } catch (RuntimeException | StackOverflowError e) {
-                System.err.println("Failed to build identifier bloom filter for " + resourceUriStr
+                System.err.println("Failed to collect identifiers for " + resourceUriStr
                         + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
                 e.printStackTrace();
             }

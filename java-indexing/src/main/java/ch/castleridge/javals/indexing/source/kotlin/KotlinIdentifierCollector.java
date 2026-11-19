@@ -9,20 +9,19 @@ package ch.castleridge.javals.indexing.source.kotlin;
 import java.util.HashSet;
 import java.util.Set;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
 import ch.castleridge.javals.indexing.treesitter.TsNode;
 
 /**
- * Collects simple identifier names from a Kotlin CST for bloom filters.
+ * Collects simple identifier names from a Kotlin CST for the identifier index.
  */
 final class KotlinIdentifierCollector {
 
     private KotlinIdentifierCollector() {}
 
-    static IdentifierBloomFilter collectAndBuild(TsNode root) {
+    static Set<String> collect(TsNode root) {
         Set<String> names = new HashSet<>();
         walk(root, names);
-        return IdentifierBloomFilter.create(names);
+        return names;
     }
 
     private static void walk(TsNode node, Set<String> names) {

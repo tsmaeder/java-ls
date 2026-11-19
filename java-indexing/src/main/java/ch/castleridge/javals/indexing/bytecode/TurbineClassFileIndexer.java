@@ -31,7 +31,6 @@ import com.google.turbine.bytecode.ClassReader;
 import com.google.turbine.model.Const;
 import com.google.turbine.model.TurbineFlag;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.AccessVisibility;
 import ch.castleridge.javals.indexing.model.AnnotationRef;
@@ -89,8 +88,8 @@ public final class TurbineClassFileIndexer {
         if (entry != null) {
             into.add(entry);
             if (resourcePath != null || sourceUri != null) {
-                into.registerBloom(sourceUri, resourcePath,
-                        IdentifierBloomFilter.create(simpleNamesFromClassFile(cf)));
+                into.registerIdentifiers(sourceUri, resourcePath,
+                        simpleNamesFromClassFile(cf));
             }
         }
     }

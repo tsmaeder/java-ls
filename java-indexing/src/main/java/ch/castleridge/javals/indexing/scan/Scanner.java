@@ -242,7 +242,7 @@ public final class Scanner {
             ScanProgressListener progress, ConcurrentHashMap<String, AtomicLong> indexWorkNanos) {
         InputSource src = slot.source();
         String srcUri = src.sourceUri();
-        Index temp = new InMemoryIndex();
+        Index temp = into.newEmpty();
         List<ForkJoinTask<?>> indexTasks = new ArrayList<>();
         AtomicInteger filesInSource = new AtomicInteger();
         try {

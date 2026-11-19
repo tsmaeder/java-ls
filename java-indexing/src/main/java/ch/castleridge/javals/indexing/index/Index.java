@@ -13,10 +13,10 @@ package ch.castleridge.javals.indexing.index;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.model.ModuleEntry;
 import ch.castleridge.javals.indexing.model.TypeEntry;
 
@@ -49,29 +49,46 @@ public interface Index {
     void addChangedListener(Runnable listener);
 
     /**
-     * Register a per-resource identifier bloom filter addressed by the
-     * same {@code (sourceUri, resourcePath)} pair used for type entries.
-     * Does not fire change listeners — bloom filters are consulted on demand.
+     * Empty index of the same concrete kind (e.g. same
+     * {@link ch.castleridge.javals.indexing.identifier.IdentifierIndexKind})
+     * for per-source temporary indexes and delete replacements.
      */
-    void registerBloom(String sourceUri, String resourcePath, IdentifierBloomFilter filter);
+    default Index newEmpty() {
+        return new InMemoryIndex();
+    }
 
     /**
-     * Snapshot of every registered identifier bloom filter. Returns an
-     * immutable copy so callers can iterate it without holding
-     * implementation locks.
+     * Register identifier simple names for a resource addressed by the
+     * same {@code (sourceUri, resourcePath)} pair used for type entries.
+     * Does not fire change listeners — the identifier index is consulted
+     * on demand via {@link #resourcesContaining(String)}.
      */
-    List<BloomEntry> bloomFilters();
+    void registerIdentifiers(String sourceUri, String resourcePath,
+            Collection<? extends CharSequence> names);
+
+    /**
+     * Resources whose identifier index may contain {@code simpleName}
+     * (exact for inverted; possibly false-positive for bloom).
+     */
+    List<IdentifierResource> resourcesContaining(String simpleName);
+
+    /**
+     * Export each identifier registration's names for cross-engine merge.
+     * Bloom backends that discarded names may no-op.
+     */
+    void forEachIdentifierRegistration(BiConsumer<IdentifierResource, Collection<String>> consumer);
 
     void add(TypeEntry entry);
 
     /**
      * Merge every entry from {@code other} into this index and fire a
-     * single change notification. Bloom filters are merged silently.
+     * single change notification. Identifier registrations are merged
+     * silently.
      */
     void addAll(Index other);
 
     /**
-     * Replace every type entry and bloom filter for
+     * Replace every type entry and identifier registration for
      * {@code (sourceUri, resourcePath)}. {@code replacement} may be
      * {@code null} or empty (delete-only). Fires a single change
      * notification when the index mutates.
@@ -79,7 +96,7 @@ public interface Index {
     void putResource(String sourceUri, String resourcePath, Index replacement);
 
     /**
-     * Replace every type entry, bloom filter, and module for
+     * Replace every type entry, identifier registration, and module for
      * {@code sourceUri}. {@code replacement} may be {@code null} or empty
      * (delete-only). Fires a single change notification when the index
      * mutates.

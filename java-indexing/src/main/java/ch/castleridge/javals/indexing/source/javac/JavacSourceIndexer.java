@@ -122,9 +122,9 @@ public final class JavacSourceIndexer {
                 indexCompilationUnit(resourcePath, sourceUriStr, cu, into);
                 if (resourceUriStr != null) {
                     try {
-                        into.registerBloom(sourceUriStr, resourcePath, IdentifierCollector.collectAndBuild(cu));
+                        into.registerIdentifiers(sourceUriStr, resourcePath, IdentifierCollector.collect(cu));
                     } catch (RuntimeException | StackOverflowError e) {
-                        System.err.println("Failed to build identifier bloom filter for " + resourceUriStr
+                        System.err.println("Failed to collect identifiers for " + resourceUriStr
                                 + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
                         e.printStackTrace();
                     }

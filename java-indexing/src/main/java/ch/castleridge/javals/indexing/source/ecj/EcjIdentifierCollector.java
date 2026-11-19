@@ -38,20 +38,18 @@ import org.eclipse.jdt.internal.compiler.lookup.ClassScope;
 import org.eclipse.jdt.internal.compiler.lookup.CompilationUnitScope;
 import org.eclipse.jdt.internal.compiler.lookup.MethodScope;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
-
 /**
  * Walks a parsed ECJ compilation unit and collects every simple identifier
- * name for bloom-filter indexing.
+ * name for the identifier index.
  */
 final class EcjIdentifierCollector extends ASTVisitor {
 
     private final Set<String> names = new HashSet<>();
 
-    static IdentifierBloomFilter collectAndBuild(CompilationUnitDeclaration unit) {
+    static Set<String> collect(CompilationUnitDeclaration unit) {
         EcjIdentifierCollector collector = new EcjIdentifierCollector();
         unit.traverse(collector, (CompilationUnitScope) null);
-        return IdentifierBloomFilter.create(collector.names);
+        return collector.names;
     }
 
     @Override

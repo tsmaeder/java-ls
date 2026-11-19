@@ -21,7 +21,6 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.FieldEntry;
@@ -123,7 +122,7 @@ class KotlinSourceIndexerSmokeTest {
     }
 
     @Test
-    void registersIdentifierBloomFilter() {
+    void registersIdentifierIndex() {
         Index index = new InMemoryIndex();
         KotlinSourceIndexer.index(
                 "demo/Refs.kt",
@@ -139,15 +138,14 @@ class KotlinSourceIndexerSmokeTest {
                 """,
                 index);
 
-        BloomEntry bloom = index.bloomFilters().stream()
-                .filter(b -> "demo/Refs.kt".equals(b.resourcePath()))
-                .findFirst()
-                .orElse(null);
-        assertNotNull(bloom);
-        assertTrue(bloom.filter().mightContain("Greeter"));
-        assertTrue(bloom.filter().mightContain("greet"));
-        assertTrue(bloom.filter().mightContain("Refs"));
-        assertFalse(bloom.filter().mightContain("DefinitelyNotPresent_xyz"));
+        assertTrue(index.resourcesContaining("Greeter").stream()
+                .anyMatch(r -> "demo/Refs.kt".equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("greet").stream()
+                .anyMatch(r -> "demo/Refs.kt".equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("Refs").stream()
+                .anyMatch(r -> "demo/Refs.kt".equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("DefinitelyNotPresent_xyz").stream()
+                .noneMatch(r -> "demo/Refs.kt".equals(r.resourcePath())));
     }
 
     private static SourceTypeEntry source(Index index, String jvmName) {

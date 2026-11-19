@@ -23,21 +23,18 @@ import com.sun.source.tree.TypeParameterTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.TreeScanner;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
-import ch.castleridge.javals.indexing.index.Index;
-
 /**
  * Walks a parsed compilation unit and collects every simple identifier
- * name for bloom-filter indexing.
+ * name for the identifier index.
  */
 final class IdentifierCollector extends TreeScanner<Void, Void> {
 
     private final Set<String> names = new HashSet<>();
 
-    static IdentifierBloomFilter collectAndBuild(CompilationUnitTree cu) {
+    static Set<String> collect(CompilationUnitTree cu) {
         IdentifierCollector collector = new IdentifierCollector();
         collector.scan(cu, null);
-        return IdentifierBloomFilter.create(collector.names);
+        return collector.names;
     }
 
     @Override

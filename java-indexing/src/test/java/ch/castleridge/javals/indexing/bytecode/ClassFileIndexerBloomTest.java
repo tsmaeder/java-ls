@@ -31,8 +31,6 @@ import javax.tools.ToolProvider;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 
 class ClassFileIndexerBloomTest {
@@ -72,17 +70,13 @@ class ClassFileIndexerBloomTest {
                     Files.readAllBytes(outDir.resolve("p").resolve("Dog.class")),
                     index);
 
-            IdentifierBloomFilter bloom = null;
-            for (BloomEntry entry : index.bloomFilters()) {
-                if (sourceUri.equals(entry.sourceUri()) && dogPath.equals(entry.resourcePath())) {
-                    bloom = entry.filter();
-                    break;
-                }
-            }
-            assertNotNull(bloom, "expected bloom for " + sourceUri + " + " + dogPath);
-            assertTrue(bloom.mightContain("Animal"));
-            assertTrue(bloom.mightContain("Runnable"));
-            assertFalse(bloom.mightContain("DefinitelyNotInThisClass"));
+            assertTrue(index.resourcesContaining("Animal").stream()
+                    .anyMatch(r -> sourceUri.equals(r.sourceUri()) && dogPath.equals(r.resourcePath())),
+                    "expected Animal hit for " + sourceUri + " + " + dogPath);
+            assertTrue(index.resourcesContaining("Runnable").stream()
+                    .anyMatch(r -> sourceUri.equals(r.sourceUri()) && dogPath.equals(r.resourcePath())));
+            assertTrue(index.resourcesContaining("DefinitelyNotInThisClass").stream()
+                    .noneMatch(r -> sourceUri.equals(r.sourceUri()) && dogPath.equals(r.resourcePath())));
         } finally {
             deleteRecursive(outDir);
         }

@@ -69,8 +69,8 @@ public final class TurbineSourceIndexer {
 
         String resourceUri = ResourceUris.resolve(sourceUri, resourcePath);
         if (resourceUri != null) {
-            into.registerBloom(sourceUri, resourcePath,
-                    TurbineIdentifierCollector.collectAndBuild(resourcePath, source));
+            into.registerIdentifiers(sourceUri, resourcePath,
+                    TurbineIdentifierCollector.collect(resourcePath, source));
         }
     }
 

@@ -147,7 +147,7 @@ public final class IndexService {
 
         boolean delete = event.getType() == FileChangeType.Deleted || !Files.isRegularFile(file);
         if (delete) {
-            index.putResource(resolved.sourceUri(), resolved.relativePath(), new InMemoryIndex());
+            index.putResource(resolved.sourceUri(), resolved.relativePath(), index.newEmpty());
             log(MessageType.Log, "Index removed " + resolved.relativePath());
             return;
         }
@@ -159,7 +159,7 @@ public final class IndexService {
             log(MessageType.Warning, "Could not read " + file + " for reindex: " + e.getMessage());
             return;
         }
-        InMemoryIndex replacement = new InMemoryIndex();
+        Index replacement = index.newEmpty();
         registry.indexOne(resolved.relativePath(), resolved.sourceUri(), fileName, content, replacement);
         index.putResource(resolved.sourceUri(), resolved.relativePath(), replacement);
         log(MessageType.Log, "Index updated " + resolved.relativePath()
@@ -283,11 +283,11 @@ public final class IndexService {
         }
 
         for (String uri : dropped) {
-            index.putSource(uri, new InMemoryIndex());
+            index.putSource(uri, index.newEmpty());
             log(MessageType.Log, "Index removed source " + uri);
         }
         for (InputSource src : replaced) {
-            index.putSource(src.sourceUri(), new InMemoryIndex());
+            index.putSource(src.sourceUri(), index.newEmpty());
             log(MessageType.Log, "Index clearing changed source " + src.sourceUri());
         }
 

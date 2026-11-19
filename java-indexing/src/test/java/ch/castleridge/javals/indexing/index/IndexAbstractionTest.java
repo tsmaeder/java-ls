@@ -25,8 +25,7 @@ import java.util.function.BiPredicate;
 
 import org.junit.jupiter.api.Test;
 
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.model.ClassFileTypeEntry;
 import ch.castleridge.javals.indexing.model.EmptyArrays;
 import ch.castleridge.javals.indexing.model.ModuleEntry;
@@ -86,8 +85,7 @@ class IndexAbstractionTest {
                 EmptyArrays.PROVIDES,
                 EmptyArrays.STRING,
                 null));
-        IdentifierBloomFilter bloom = IdentifierBloomFilter.create(List.of("Bar"));
-        foreign.registerBloom("file:///", "com/example/Bar.java", bloom);
+        foreign.registerIdentifiers("file:///", "com/example/Bar.java", List.of("Bar"));
 
         InMemoryIndex target = new InMemoryIndex();
         AtomicInteger notifications = new AtomicInteger();
@@ -99,14 +97,9 @@ class IndexAbstractionTest {
         assertEquals("com/example/Bar",
                 ch.castleridge.javals.indexing.IndexTestUtils.get(target, "com/example/Bar").jvmOwnerName());
         assertEquals("com.example.mod", target.getAllModules("com.example.mod").get(0).name());
-        IdentifierBloomFilter merged = null;
-        for (BloomEntry entry : target.bloomFilters()) {
-            if ("file:///com/example/Bar.java".equals(entry.resourceUri())) {
-                merged = entry.filter();
-                break;
-            }
-        }
-        assertSame(bloom, merged);
+        assertTrue(target.resourcesContaining("Bar").stream().anyMatch(r ->
+                "file:///com/example/Bar.java".equals(r.resourceUri())
+                        || "com/example/Bar.java".equals(r.resourcePath())));
     }
 
     @Test
@@ -219,14 +212,12 @@ class IndexAbstractionTest {
 
         String sourceUri = "file:///src/";
         index.add(sourceTypeAt(sourceUri, "com/example/Foo.java", "com/example/Foo"));
-        index.registerBloom(sourceUri, "com/example/Foo.java",
-                IdentifierBloomFilter.create(List.of("Foo")));
+        index.registerIdentifiers(sourceUri, "com/example/Foo.java", List.of("Foo"));
         index.add(sourceTypeAt(sourceUri, "com/example/Other.java", "com/example/Other"));
         notifications.set(0);
 
         InMemoryIndex replacement = indexWithExplicitPath(sourceUri, "com/example/Foo.java", "com/example/FooV2");
-        replacement.registerBloom(sourceUri, "com/example/Foo.java",
-                IdentifierBloomFilter.create(List.of("FooV2")));
+        replacement.registerIdentifiers(sourceUri, "com/example/Foo.java", List.of("FooV2"));
 
         index.putResource(sourceUri, "com/example/Foo.java", replacement);
 
@@ -236,15 +227,8 @@ class IndexAbstractionTest {
         assertTrue(index.contains("com/example/Other"));
         assertEquals(1, index.getAll("com/example/FooV2").size());
 
-        boolean foundFooBloom = false;
-        for (BloomEntry entry : index.bloomFilters()) {
-            if ("com/example/Foo.java".equals(entry.resourcePath())) {
-                foundFooBloom = true;
-                assertTrue(entry.filter().mightContain("FooV2"));
-                break;
-            }
-        }
-        assertTrue(foundFooBloom);
+        assertTrue(index.resourcesContaining("FooV2").stream()
+                .anyMatch(r -> "com/example/Foo.java".equals(r.resourcePath())));
     }
 
     @Test
@@ -252,8 +236,7 @@ class IndexAbstractionTest {
         InMemoryIndex index = new InMemoryIndex();
         String sourceUri = "file:///src/";
         index.add(sourceTypeAt(sourceUri, "com/example/Foo.java", "com/example/Foo"));
-        index.registerBloom(sourceUri, "com/example/Foo.java",
-                IdentifierBloomFilter.create(List.of("Foo")));
+        index.registerIdentifiers(sourceUri, "com/example/Foo.java", List.of("Foo"));
         index.add(sourceTypeAt(sourceUri, "com/example/Bar.java", "com/example/Bar"));
 
         AtomicInteger notifications = new AtomicInteger();
@@ -265,8 +248,8 @@ class IndexAbstractionTest {
         assertFalse(index.contains("com/example/Foo"));
         assertTrue(index.contains("com/example/Bar"));
         assertEquals(1, index.entryCount());
-        assertTrue(index.bloomFilters().stream().noneMatch(b ->
-                "com/example/Foo.java".equals(b.resourcePath())));
+        assertTrue(index.resourcesContaining("Foo").stream().noneMatch(r ->
+                "com/example/Foo.java".equals(r.resourcePath())));
     }
 
     @Test
@@ -290,8 +273,7 @@ class IndexAbstractionTest {
         String otherUri = "file:///src/";
         index.add(classFileAt(jarUri, "com/lib/A.class", "com/lib/A"));
         index.add(classFileAt(jarUri, "com/lib/B.class", "com/lib/B"));
-        index.registerBloom(jarUri, "com/lib/A.class",
-                IdentifierBloomFilter.create(List.of("A")));
+        index.registerIdentifiers(jarUri, "com/lib/A.class", List.of("A"));
         index.addModule(new ModuleEntry(
                 "module-info.class",
                 jarUri,
@@ -318,7 +300,7 @@ class IndexAbstractionTest {
         assertTrue(index.contains("com/example/Foo"));
         assertTrue(index.modulesForSourceUri(jarUri).isEmpty());
         assertTrue(index.getAllModules("com.lib").isEmpty());
-        assertTrue(index.bloomFilters().stream().noneMatch(b -> jarUri.equals(b.sourceUri())));
+        assertTrue(index.resourcesContaining("A").stream().noneMatch(r -> jarUri.equals(r.sourceUri())));
         assertEquals(1, index.entryCount());
     }
 
@@ -497,19 +479,44 @@ class IndexAbstractionTest {
     private static final class ListIndex implements Index {
         private final List<TypeEntry> types = new ArrayList<>();
         private final List<ModuleEntry> modules = new ArrayList<>();
-        private final List<BloomEntry> blooms = new ArrayList<>();
+        private final List<IdentifierRegistration> identifiers = new ArrayList<>();
+
+        private record IdentifierRegistration(
+                String sourceUri, String resourcePath, Collection<String> names) {}
 
         @Override
         public void addChangedListener(Runnable listener) {}
 
         @Override
-        public void registerBloom(String sourceUri, String resourcePath, IdentifierBloomFilter filter) {
-            blooms.add(new BloomEntry(sourceUri, resourcePath, filter));
+        public void registerIdentifiers(String sourceUri, String resourcePath,
+                Collection<? extends CharSequence> names) {
+            List<String> copy = new ArrayList<>();
+            if (names != null) {
+                for (CharSequence n : names) {
+                    if (n != null && !n.isEmpty()) copy.add(n.toString());
+                }
+            }
+            identifiers.add(new IdentifierRegistration(sourceUri, resourcePath, copy));
         }
 
         @Override
-        public List<BloomEntry> bloomFilters() {
-            return List.copyOf(blooms);
+        public List<IdentifierResource> resourcesContaining(String simpleName) {
+            if (simpleName == null) return List.of();
+            List<IdentifierResource> out = new ArrayList<>();
+            for (IdentifierRegistration reg : identifiers) {
+                if (reg.names.contains(simpleName)) {
+                    out.add(new IdentifierResource(reg.sourceUri, reg.resourcePath));
+                }
+            }
+            return List.copyOf(out);
+        }
+
+        @Override
+        public void forEachIdentifierRegistration(
+                java.util.function.BiConsumer<IdentifierResource, Collection<String>> consumer) {
+            for (IdentifierRegistration reg : identifiers) {
+                consumer.accept(new IdentifierResource(reg.sourceUri, reg.resourcePath), reg.names);
+            }
         }
 
         @Override
@@ -531,12 +538,13 @@ class IndexAbstractionTest {
                 };
                 return Objects.equals(sourceUri, t.sourceUri()) && Objects.equals(resourcePath, path);
             });
-            blooms.removeIf(b -> Objects.equals(sourceUri, b.sourceUri())
-                    && Objects.equals(resourcePath, b.resourcePath()));
+            identifiers.removeIf(b -> Objects.equals(sourceUri, b.sourceUri)
+                    && Objects.equals(resourcePath, b.resourcePath));
             if (replacement != null && !replacement.isEmpty()) {
                 types.addAll(replacement.all());
                 modules.addAll(replacement.allModules());
-                blooms.addAll(replacement.bloomFilters());
+                replacement.forEachIdentifierRegistration((res, names) ->
+                        registerIdentifiers(res.sourceUri(), res.resourcePath(), names));
             }
         }
 
@@ -544,17 +552,18 @@ class IndexAbstractionTest {
         public void putSource(String sourceUri, Index replacement) {
             types.removeIf(t -> Objects.equals(sourceUri, t.sourceUri()));
             modules.removeIf(m -> Objects.equals(sourceUri, m.sourceUri()));
-            blooms.removeIf(b -> Objects.equals(sourceUri, b.sourceUri()));
+            identifiers.removeIf(b -> Objects.equals(sourceUri, b.sourceUri));
             if (replacement != null && !replacement.isEmpty()) {
                 types.addAll(replacement.all());
                 modules.addAll(replacement.allModules());
-                blooms.addAll(replacement.bloomFilters());
+                replacement.forEachIdentifierRegistration((res, names) ->
+                        registerIdentifiers(res.sourceUri(), res.resourcePath(), names));
             }
         }
 
         @Override
         public boolean isEmpty() {
-            return types.isEmpty() && modules.isEmpty() && blooms.isEmpty();
+            return types.isEmpty() && modules.isEmpty() && identifiers.isEmpty();
         }
 
         @Override

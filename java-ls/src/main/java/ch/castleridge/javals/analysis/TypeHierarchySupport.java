@@ -27,7 +27,7 @@ import org.objectweb.asm.Opcodes;
 import com.google.gson.JsonElement;
 
 import ch.castleridge.javals.classpath.ClasspathOrder;
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.SourceResolutionHints;
 import ch.castleridge.javals.indexing.model.SourceTypeEntry;
@@ -135,10 +135,8 @@ public final class TypeHierarchySupport {
 
         String simple = simpleName(targetJvm);
         Set<ResourceIdentity> candidates = new LinkedHashSet<>();
-        for (BloomEntry bloom : index.bloomFilters()) {
-            if (bloom.filter().mightContain(simple)) {
-                candidates.add(new ResourceIdentity(bloom.sourceUri(), bloom.resourcePath()));
-            }
+        for (IdentifierResource resource : index.resourcesContaining(simple)) {
+            candidates.add(new ResourceIdentity(resource.sourceUri(), resource.resourcePath()));
         }
         if (candidates.isEmpty()) return out;
 

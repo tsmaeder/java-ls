@@ -15,11 +15,11 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiPredicate;
 import java.util.function.Supplier;
 
-import ch.castleridge.javals.indexing.bloom.BloomEntry;
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
+import ch.castleridge.javals.indexing.identifier.IdentifierIndex;
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.model.ModuleEntry;
 import ch.castleridge.javals.indexing.model.ResourceUris;
-import ch.castleridge.javals.indexing.model.StringTable;
 import ch.castleridge.javals.indexing.model.TypeEntry;
 import ch.castleridge.javals.indexing.model.TypeEntryCodec;
 
@@ -51,6 +51,31 @@ public final class InMemoryIndex implements Index {
 
     private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
     private final DecodedTypeCache decodedCache = new DecodedTypeCache();
+    private final IdentifierIndexKind identifierKind;
+    private final IdentifierIndex identifiers;
+
+    public InMemoryIndex() {
+        this(IdentifierIndexKind.BLOOM);
+    }
+
+    public InMemoryIndex(IdentifierIndexKind kind) {
+        this.identifierKind = kind == null ? IdentifierIndexKind.BLOOM : kind;
+        this.identifiers = IdentifierIndex.create(this.identifierKind);
+    }
+
+    public IdentifierIndexKind identifierKind() {
+        return identifierKind;
+    }
+
+    @Override
+    public Index newEmpty() {
+        return new InMemoryIndex(identifierKind);
+    }
+
+    /** Identifier store for heap walks and diagnostics. */
+    public IdentifierIndex identifierIndex() {
+        return identifiers;
+    }
 
     /**
      * Run {@code body} under the shared read lock. Read-only lookups use
@@ -101,8 +126,6 @@ public final class InMemoryIndex implements Index {
     private final Map<String, Set<String>> packageRootsByPackage = new HashMap<>();
     /** sourceUri → {@link ModuleEntry} buckets (many under one JRT home). */
     private final Map<String, List<ModuleEntry>> modulesBySourceUri = new HashMap<>();
-    /** Compact bloom slots addressed by StringTable ids for {@code (sourceUri, resourcePath)}. */
-    private final List<BloomSlot> blooms = new ArrayList<>();
     /** Live (non-tombstoned) type entries; {@link #typeCount} is the ID high-water mark. */
     private int liveTypeCount = 0;
     // Observer list is touched once per merge and rarely mutated; guard it
@@ -139,40 +162,32 @@ public final class InMemoryIndex implements Index {
     }
 
     @Override
-    public void registerBloom(String sourceUri, String resourcePath, IdentifierBloomFilter filter) {
-        if (filter == null) return;
+    public void registerIdentifiers(String sourceUri, String resourcePath,
+            Collection<? extends CharSequence> names) {
         if (sourceUri == null && resourcePath == null) return;
         rwLock.writeLock().lock();
         try {
-            registerBloomLocked(sourceUri, resourcePath, filter);
+            identifiers.register(sourceUri, resourcePath, names);
         } finally {
             rwLock.writeLock().unlock();
         }
     }
 
-    /** Caller must hold the write lock. */
-    private void registerBloomLocked(String sourceUri, String resourcePath, IdentifierBloomFilter filter) {
-        if (filter == null) return;
-        if (sourceUri == null && resourcePath == null) return;
-        blooms.add(new BloomSlot(
-                StringTable.intern(sourceUri),
-                StringTable.intern(resourcePath),
-                filter));
+    @Override
+    public List<IdentifierResource> resourcesContaining(String simpleName) {
+        return read(() -> identifiers.resourcesContaining(simpleName));
     }
 
     @Override
-    public List<BloomEntry> bloomFilters() {
-        return read(() -> {
-            BloomEntry[] out = new BloomEntry[blooms.size()];
-            for (int i = 0; i < blooms.size(); i++) {
-                BloomSlot slot = blooms.get(i);
-                out[i] = new BloomEntry(
-                        StringTable.get(slot.sourceUriId()),
-                        StringTable.get(slot.resourcePathId()),
-                        slot.filter());
-            }
-            return List.of(out);
-        });
+    public void forEachIdentifierRegistration(
+            java.util.function.BiConsumer<IdentifierResource, Collection<String>> consumer) {
+        if (consumer == null) return;
+        rwLock.readLock().lock();
+        try {
+            identifiers.forEachRegistration(consumer);
+        } finally {
+            rwLock.readLock().unlock();
+        }
     }
 
     @Override
@@ -241,24 +256,30 @@ public final class InMemoryIndex implements Index {
     private record PreparedReplacement(
             List<EncodedType> encoded,
             Collection<ModuleEntry> modules,
-            List<BloomEntry> blooms) {
-        static PreparedReplacement empty() {
-            return new PreparedReplacement(List.of(), List.of(), List.of());
+            IdentifierIndex identifiers) {
+        static PreparedReplacement empty(IdentifierIndexKind kind) {
+            return new PreparedReplacement(List.of(), List.of(), IdentifierIndex.create(kind));
         }
 
         boolean isEmpty() {
-            return encoded.isEmpty() && modules.isEmpty() && blooms.isEmpty();
+            return encoded.isEmpty() && modules.isEmpty() && identifiers.isEmpty();
         }
     }
 
-    private static PreparedReplacement prepareReplacement(Index replacement) {
+    private PreparedReplacement prepareReplacement(Index replacement) {
         if (replacement == null || replacement.isEmpty()) {
-            return PreparedReplacement.empty();
+            return PreparedReplacement.empty(identifierKind);
         }
         if (replacement instanceof InMemoryIndex mem) {
             TypeStoreSnapshot snapshot = mem.snapshotTypeStore();
             Collection<ModuleEntry> modules = mem.allModules();
-            List<BloomEntry> bloomsToAdd = mem.bloomFilters();
+            IdentifierIndex idCopy;
+            if (mem.identifierKind == identifierKind) {
+                idCopy = mem.identifiers.copy();
+            } else {
+                idCopy = IdentifierIndex.create(identifierKind);
+                mem.forEachIdentifierRegistration((res, names) -> idCopy.register(res.sourceUri(), res.resourcePath(), names));
+            }
             List<EncodedType> fromSnap = new ArrayList<>(snapshot.blobs.length);
             for (byte[] blob : snapshot.blobs) {
                 if (blob == null) continue;
@@ -268,11 +289,12 @@ public final class InMemoryIndex implements Index {
                 fromSnap.add(new EncodedType(jvm, packageOf(jvm), blob,
                         identity[0], identity[1]));
             }
-            return new PreparedReplacement(fromSnap, modules, bloomsToAdd);
+            return new PreparedReplacement(fromSnap, modules, idCopy);
         }
         Collection<TypeEntry> types = replacement.all();
         Collection<ModuleEntry> modules = replacement.allModules();
-        List<BloomEntry> bloomsToAdd = replacement.bloomFilters();
+        IdentifierIndex idCopy = IdentifierIndex.create(identifierKind);
+        replacement.forEachIdentifierRegistration((res, names) -> idCopy.register(res.sourceUri(), res.resourcePath(), names));
         List<EncodedType> prepared = new ArrayList<>(types.size());
         for (TypeEntry entry : types) {
             if (entry == null) continue;
@@ -283,7 +305,7 @@ public final class InMemoryIndex implements Index {
             prepared.add(new EncodedType(jvm, entry.packageJvm(), blob,
                     identity[0], identity[1]));
         }
-        return new PreparedReplacement(prepared, modules, bloomsToAdd);
+        return new PreparedReplacement(prepared, modules, idCopy);
     }
 
     /** Caller must hold the write lock. */
@@ -297,8 +319,8 @@ public final class InMemoryIndex implements Index {
         for (ModuleEntry m : prepared.modules()) {
             if (addModuleLocked(m)) changed = true;
         }
-        for (BloomEntry bloom : prepared.blooms()) {
-            registerBloomLocked(bloom.sourceUri(), bloom.resourcePath(), bloom.filter());
+        if (!prepared.identifiers().isEmpty()) {
+            identifiers.addAll(prepared.identifiers());
             changed = true;
         }
         return changed;
@@ -309,7 +331,13 @@ public final class InMemoryIndex implements Index {
         // source's own lock); then apply the whole batch at once.
         TypeStoreSnapshot snapshot = other.snapshotTypeStore();
         Collection<ModuleEntry> modules = other.allModules();
-        List<BloomEntry> otherBlooms = other.bloomFilters();
+        IdentifierIndex otherIds;
+        if (other.identifierKind == identifierKind) {
+            otherIds = other.identifiers.copy();
+        } else {
+            otherIds = IdentifierIndex.create(identifierKind);
+            other.forEachIdentifierRegistration((res, names) -> otherIds.register(res.sourceUri(), res.resourcePath(), names));
+        }
 
         rwLock.writeLock().lock();
         try {
@@ -322,9 +350,7 @@ public final class InMemoryIndex implements Index {
                 appendEncodedTypeLocked(jvm, packageOf(jvm), blob);
             }
             for (ModuleEntry m : modules) addModuleLocked(m);
-            for (BloomEntry bloom : otherBlooms) {
-                registerBloomLocked(bloom.sourceUri(), bloom.resourcePath(), bloom.filter());
-            }
+            identifiers.addAll(otherIds);
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -333,13 +359,14 @@ public final class InMemoryIndex implements Index {
 
     /**
      * Contract-compatible merge for non-{@link InMemoryIndex} engines.
-     * Entries are re-encoded on add; modules and blooms are copied under
+     * Entries are re-encoded on add; modules and identifiers are copied under
      * one write lock so listeners still see a single notification.
      */
     private void addAllGeneric(Index other) {
         Collection<TypeEntry> types = other.all();
         Collection<ModuleEntry> modules = other.allModules();
-        List<BloomEntry> otherBlooms = other.bloomFilters();
+        IdentifierIndex otherIds = IdentifierIndex.create(identifierKind);
+        other.forEachIdentifierRegistration((res, names) -> otherIds.register(res.sourceUri(), res.resourcePath(), names));
 
         List<EncodedType> encoded = new ArrayList<>(types.size());
         for (TypeEntry entry : types) {
@@ -359,9 +386,7 @@ public final class InMemoryIndex implements Index {
                 appendEncodedTypeLocked(e.jvm, e.pkg, e.blob);
             }
             for (ModuleEntry m : modules) addModuleLocked(m);
-            for (BloomEntry bloom : otherBlooms) {
-                registerBloomLocked(bloom.sourceUri(), bloom.resourcePath(), bloom.filter());
-            }
+            identifiers.addAll(otherIds);
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -446,8 +471,9 @@ public final class InMemoryIndex implements Index {
     }
 
     /**
-     * Caller must hold the write lock. Tombstones every type, bloom, and
-     * module for the resource. Returns {@code true} if anything was removed.
+     * Caller must hold the write lock. Tombstones every type, identifier
+     * registration, and module for the resource. Returns {@code true} if
+     * anything was removed.
      */
     private boolean removeResourceLocked(String sourceUri, String compactedPath) {
         boolean changed = false;
@@ -459,21 +485,16 @@ public final class InMemoryIndex implements Index {
         if (removeModulesForResourceLocked(sourceUri, compactedPath)) {
             changed = true;
         }
-        int sourceUriId = StringTable.intern(sourceUri);
-        int pathId = StringTable.intern(compactedPath);
-        for (int i = blooms.size() - 1; i >= 0; i--) {
-            BloomSlot slot = blooms.get(i);
-            if (slot.sourceUriId() == sourceUriId && slot.resourcePathId() == pathId) {
-                blooms.remove(i);
-                changed = true;
-            }
+        if (identifiers.removeResource(sourceUri, compactedPath)) {
+            changed = true;
         }
         return changed;
     }
 
     /**
-     * Caller must hold the write lock. Tombstones every type, bloom, and
-     * module for {@code sourceUri}. Returns {@code true} if anything was removed.
+     * Caller must hold the write lock. Tombstones every type, identifier
+     * registration, and module for {@code sourceUri}. Returns {@code true}
+     * if anything was removed.
      */
     private boolean removeSourceLocked(String sourceUri) {
         boolean changed = false;
@@ -490,13 +511,8 @@ public final class InMemoryIndex implements Index {
         if (removeModulesForSourceLocked(sourceUri)) {
             changed = true;
         }
-        int sourceUriId = StringTable.intern(sourceUri);
-        for (int i = blooms.size() - 1; i >= 0; i--) {
-            BloomSlot slot = blooms.get(i);
-            if (slot.sourceUriId() == sourceUriId) {
-                blooms.remove(i);
-                changed = true;
-            }
+        if (identifiers.removeSource(sourceUri)) {
+            changed = true;
         }
         return changed;
     }
@@ -596,7 +612,7 @@ public final class InMemoryIndex implements Index {
     public boolean isEmpty() {
         return read(() -> liveTypeCount == 0
                 && byModuleName.isEmpty()
-                && blooms.isEmpty());
+                && identifiers.isEmpty());
     }
 
     /** Caller must hold the write lock. Appends {@code id} to the bucket for {@code key}. */
@@ -855,6 +871,4 @@ public final class InMemoryIndex implements Index {
     record TypeStoreSnapshot(
             byte[][] blobs,
             Set<String> knownPackages) {}
-
-    private record BloomSlot(int sourceUriId, int resourcePathId, IdentifierBloomFilter filter) {}
 }

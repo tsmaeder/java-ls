@@ -31,7 +31,6 @@ import org.objectweb.asm.RecordComponentVisitor;
 import org.objectweb.asm.TypePath;
 import org.objectweb.asm.TypeReference;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.model.AccessVisibility;
 import ch.castleridge.javals.indexing.model.AnnotationRef;
@@ -119,8 +118,8 @@ public final class ClassFileIndexer {
         if (entry != null) {
             into.add(entry);
             if (resourcePath != null || sourceUri != null) {
-                into.registerBloom(sourceUri, resourcePath, IdentifierBloomFilter.create(
-                        simpleNamesFromConstantPool(reader)));
+                into.registerIdentifiers(sourceUri, resourcePath,
+                        simpleNamesFromConstantPool(reader));
             }
         }
     }

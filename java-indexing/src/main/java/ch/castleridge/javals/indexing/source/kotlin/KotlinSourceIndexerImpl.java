@@ -55,10 +55,10 @@ final class KotlinSourceIndexerImpl {
             TsNode root = parsed.get();
             indexFile(resourcePath, sourceUri, root, into);
             try {
-                into.registerBloom(sourceUri, resourcePath,
-                        KotlinIdentifierCollector.collectAndBuild(root));
+                into.registerIdentifiers(sourceUri, resourcePath,
+                        KotlinIdentifierCollector.collect(root));
             } catch (RuntimeException | StackOverflowError e) {
-                System.err.println("Failed to build identifier bloom filter for " + resourcePath
+                System.err.println("Failed to collect identifiers for " + resourcePath
                         + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         } catch (RuntimeException | Error e) {

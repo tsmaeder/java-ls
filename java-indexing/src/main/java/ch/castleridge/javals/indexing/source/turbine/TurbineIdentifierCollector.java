@@ -17,17 +17,15 @@ import com.google.turbine.parse.StreamLexer;
 import com.google.turbine.parse.Token;
 import com.google.turbine.parse.UnicodeEscapePreprocessor;
 
-import ch.castleridge.javals.indexing.bloom.IdentifierBloomFilter;
-
 /**
  * Lexes the complete source, including method bodies, and collects identifier
- * tokens for bloom-filter indexing.
+ * tokens for the identifier index.
  */
 final class TurbineIdentifierCollector {
 
     private TurbineIdentifierCollector() {}
 
-    static IdentifierBloomFilter collectAndBuild(String resourcePath, String source) {
+    static Set<String> collect(String resourcePath, String source) {
         StreamLexer lexer = new StreamLexer(
                 new UnicodeEscapePreprocessor(new SourceFile(resourcePath, source)));
         Set<String> names = new HashSet<>();
@@ -37,6 +35,6 @@ final class TurbineIdentifierCollector {
                 if (name != null && !name.isEmpty()) names.add(name);
             }
         }
-        return IdentifierBloomFilter.create(names);
+        return names;
     }
 }
