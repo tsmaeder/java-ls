@@ -89,9 +89,10 @@ final class BloomIdentifierIndex implements IdentifierIndex {
     }
 
     @Override
-    public List<IdentifierResource> allResources() {
-        IdentifierResource[] out = new IdentifierResource[slots.size()];
-        for (int i = 0; i < slots.size(); i++) {
+    public List<IdentifierResource> allResources(int limit) {
+        int cap = limit <= 0 ? slots.size() : Math.min(slots.size(), limit);
+        IdentifierResource[] out = new IdentifierResource[cap];
+        for (int i = 0; i < cap; i++) {
             Slot slot = slots.get(i);
             out[i] = new IdentifierResource(
                     StringTable.get(slot.sourceUriId),

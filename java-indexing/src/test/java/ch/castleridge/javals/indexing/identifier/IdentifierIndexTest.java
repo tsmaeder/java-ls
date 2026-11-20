@@ -69,4 +69,25 @@ class IdentifierIndexTest {
         target.addAll(temp);
         assertEquals(1, target.resourcesContaining("ViaTemp").size());
     }
+
+    @ParameterizedTest
+    @EnumSource(IdentifierIndexKind.class)
+    void resourcesMatchingSupportDependsOnKind(IdentifierIndexKind kind) {
+        InMemoryIndex index = new InMemoryIndex(kind);
+        index.registerIdentifiers("file:///a/", "p/ArrayList.java", List.of("ArrayList", "size"));
+        index.registerIdentifiers("file:///b/", "p/HashMap.java", List.of("HashMap", "put"));
+
+        if (kind == IdentifierIndexKind.INVERTED) {
+            assertTrue(index.supportsResourcesMatching());
+            assertEquals(1, index.resourcesMatching("AL", 10).size());
+            assertEquals("p/ArrayList.java", index.resourcesMatching("AL", 10).get(0).resourcePath());
+            assertEquals(1, index.resourcesMatching("list", 10).size());
+            assertEquals(2, index.resourcesMatching("", 10).size());
+            assertEquals(1, index.resourcesMatching("", 1).size());
+        } else {
+            assertFalse(index.supportsResourcesMatching());
+            assertTrue(index.resourcesMatching("AL", 10).isEmpty());
+            assertTrue(index.resourcesMatching("", 10).isEmpty());
+        }
+    }
 }

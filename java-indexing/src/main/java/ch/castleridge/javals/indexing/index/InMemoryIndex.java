@@ -179,6 +179,16 @@ public final class InMemoryIndex implements Index {
     }
 
     @Override
+    public boolean supportsResourcesMatching() {
+        return identifiers.supportsResourcesMatching();
+    }
+
+    @Override
+    public List<IdentifierResource> resourcesMatching(String query, int limit) {
+        return read(() -> identifiers.resourcesMatching(query, limit));
+    }
+
+    @Override
     public void forEachIdentifierRegistration(
             java.util.function.BiConsumer<IdentifierResource, Collection<String>> consumer) {
         if (consumer == null) return;

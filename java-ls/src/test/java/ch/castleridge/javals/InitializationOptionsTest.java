@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.eclipse.lsp4j.DidChangeConfigurationParams;
 import org.eclipse.lsp4j.InitializeParams;
+import org.eclipse.lsp4j.InitializeResult;
 import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
@@ -38,6 +39,16 @@ class InitializationOptionsTest {
         assertEquals(OptionalInt.of(3), capFrom(Map.of("referencesCandidateCap", "3")));
         assertTrue(capFrom(Map.of()).isEmpty());
         assertTrue(capFrom(Map.of("referencesCandidateCap", "nope")).isEmpty());
+    }
+
+    @Test
+    void workspaceSymbolCapReadsNumericAndStringValues() {
+        assertEquals(OptionalInt.of(200),
+                InitializationOptions.workspaceSymbolCap(Map.of("workspaceSymbolCap", 200)));
+        assertEquals(OptionalInt.of(5),
+                InitializationOptions.workspaceSymbolCap(Map.of("workspaceSymbolCap", "5")));
+        assertTrue(InitializationOptions.workspaceSymbolCap(Map.of()).isEmpty());
+        assertTrue(InitializationOptions.workspaceSymbolCap(Map.of("workspaceSymbolCap", "nope")).isEmpty());
     }
 
     @Test
@@ -63,6 +74,31 @@ class InitializationOptionsTest {
         assertEquals(1, textService.referencesCandidateCap());
         assertFalse(textService.referenceSearchScope().inJars());
         assertFalse(textService.referenceSearchScope().inJdk());
+    }
+
+    @Test
+    void initializeAppliesWorkspaceSymbolCap() throws Exception {
+        JavaLanguageServer server = new JavaLanguageServer();
+        InitializeParams params = new InitializeParams();
+        params.setInitializationOptions(Map.of("workspaceSymbolCap", 50));
+
+        server.initialize(params).get();
+
+        JavaWorkspaceService workspace = (JavaWorkspaceService) server.getWorkspaceService();
+        assertEquals(50, workspace.workspaceSymbolCap());
+    }
+
+    @Test
+    void workspaceSymbolProviderOnlyWhenInvertedIndex() throws Exception {
+        JavaLanguageServer bloomServer = new JavaLanguageServer();
+        InitializeResult bloom = bloomServer.initialize(new InitializeParams()).get();
+        assertFalse(Boolean.TRUE.equals(bloom.getCapabilities().getWorkspaceSymbolProvider().getLeft()));
+
+        JavaLanguageServer invertedServer = new JavaLanguageServer();
+        InitializeParams invertedParams = new InitializeParams();
+        invertedParams.setInitializationOptions(Map.of("identifierIndex", "inverted"));
+        InitializeResult inverted = invertedServer.initialize(invertedParams).get();
+        assertTrue(Boolean.TRUE.equals(inverted.getCapabilities().getWorkspaceSymbolProvider().getLeft()));
     }
 
     @Test

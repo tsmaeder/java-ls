@@ -803,6 +803,14 @@ public class JavaTextDocumentService implements TextDocumentService {
      * diet-parse the open buffer (or disk) immediately.
      */
     private CompilationUnit compilationUnitForOutline(String uri) {
+        return compilationUnitForWorkspaceSymbol(uri);
+    }
+
+    /**
+     * Diet-parse (or reuse a cached attributed AST) for workspace-symbol search.
+     * Package-visible for {@link JavaWorkspaceService}.
+     */
+    CompilationUnit compilationUnitForWorkspaceSymbol(String uri) {
         CachedCompile cached = compileCache.get(uri);
         if (cached != null
                 && cached.session() instanceof AstAnalysisSession session

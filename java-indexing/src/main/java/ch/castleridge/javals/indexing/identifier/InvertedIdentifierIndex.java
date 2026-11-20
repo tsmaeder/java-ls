@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 import ch.castleridge.javals.indexing.model.StringTable;
+import java.util.Collections;
 
 /**
  * Exact inverted index: interned simple name → resource slot ids, with a
@@ -136,20 +137,53 @@ final class InvertedIdentifierIndex implements IdentifierIndex {
                     StringTable.get(slot.sourceUriId),
                     StringTable.get(slot.resourcePathId)));
         }
-        return List.copyOf(out);
+        return Collections.unmodifiableList(out);
     }
 
     @Override
-    public List<IdentifierResource> allResources() {
-        List<IdentifierResource> out = new ArrayList<>(liveResourceCount);
-        for (int i = 0; i < resourceCount; i++) {
+    public boolean supportsResourcesMatching() {
+        return true;
+    }
+
+    @Override
+    public List<IdentifierResource> resourcesMatching(String query, int limit) {
+        if (query == null || query.isBlank()) {
+            return allResources(limit);
+        }
+        // Linked set of slot ids so each resource appears once.
+        Set<Integer> slotIds = new HashSet<>();
+        List<IdentifierResource> out = new ArrayList<>();
+        for (Map.Entry<Integer, IntBag> entry : postings.entrySet()) {
+            String name = StringTable.get(entry.getKey());
+            if (name == null || !IdentifierNameMatcher.matches(query, name)) continue;
+            IntBag bucket = entry.getValue();
+            if (bucket == null) continue;
+            for (int i = 0; i < bucket.size(); i++) {
+                int slotId = bucket.get(i);
+                if (!slotIds.add(slotId)) continue;
+                ResourceSlot slot = resources[slotId];
+                if (slot == null) continue;
+                out.add(new IdentifierResource(
+                        StringTable.get(slot.sourceUriId),
+                        StringTable.get(slot.resourcePathId)));
+                if (limit > 0 && out.size() >= limit) {
+                    return Collections.unmodifiableList(out);
+                }
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    @Override
+    public List<IdentifierResource> allResources(int limit) {
+        limit = limit <= 0 ? liveResourceCount : Math.min(liveResourceCount, limit);
+        List<IdentifierResource> out = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
             ResourceSlot slot = resources[i];
             if (slot == null) continue;
-            out.add(new IdentifierResource(
-                    StringTable.get(slot.sourceUriId),
-                    StringTable.get(slot.resourcePathId)));
+            out.add(new IdentifierResource(StringTable.get(slot.sourceUriId), StringTable.get(slot.resourcePathId)));
         }
-        return List.copyOf(out);
+        return Collections.unmodifiableList(out);
     }
 
     @Override

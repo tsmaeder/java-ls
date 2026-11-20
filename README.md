@@ -125,6 +125,7 @@ Settings are passed by the client in LSP `initialize` → `initializationOptions
 {
   "workspacePath": "/path/to/workspace",
   "referencesCandidateCap": 500,
+  "workspaceSymbolCap": 200,
   "identifierIndex": "bloom",
   "references": {
     "inJars": false,
@@ -159,7 +160,8 @@ Settings are passed by the client in LSP `initialize` → `initializationOptions
 | --- | --- | --- | --- |
 | `workspacePath` | string | first workspace folder (else parent of `mbt.json`) | Root used to resolve relative paths from `mbt.json` |
 | `referencesCandidateCap` | number | uncapped (`≤ 0` or omitted) | Max candidate files scanned for find-references after Bloom filtering; open documents and the origin file are always included |
-| `identifierIndex` | `"bloom"` \| `"inverted"` | `"bloom"` | How per-resource identifier names are stored for candidate lookup (find-references, subtype search). Bloom may false-positive; inverted is exact |
+| `workspaceSymbolCap` | number | uncapped (`≤ 0` or omitted) | Max symbols returned by `workspace/symbol`. Blank queries return symbols up to this cap |
+| `identifierIndex` | `"bloom"` \| `"inverted"` | `"bloom"` | How per-resource identifier names are stored for candidate lookup (find-references, subtype search). Bloom may false-positive; inverted is exact. **Workspace symbols** (`workspace/symbol`) are advertised only when this is `"inverted"` |
 | `references.inJars` | boolean | `false` | Also search dependency sources jars when finding references |
 | `references.inJdk` | boolean | `false` | Also search JDK sources (`src.zip`) when finding references |
 | `backend.sourceIndexer` | `"javac"` \| `"ecj"` \| `"turbine"` | `"javac"` | Parser used when indexing sources |
@@ -168,7 +170,7 @@ Settings are passed by the client in LSP `initialize` → `initializationOptions
 | `importers` | object (string values) | `{ "maven": "maven-extractor.jar", "gradle": "gradle-extractor.jar" }` | Free-form map of build-system id → importer script. Every key is run at workspace init and writes `.javals/mbt.json.<id>`; maven and gradle are the shipped default entries (`maven-extractor.jar` and `gradle-extractor.jar` next to `java-ls.jar`). Blank/omitted entries keep defaults. Relative jar paths resolve against the **java-ls install directory** (folder containing `java-ls.jar`); shell importers also run with that directory as cwd. Absolute paths are used as-is. A value ending in `.jar` is run with the server's `java -jar`; any other value is a shell command line. Always receives `<workspace> --output <.javals/mbt.json.<id>>`. |
 | `maven.generatedSourceRules` | array of objects | `[]` (seed built-ins only) | Extra / overridden Maven generated-source rules. Full rule objects are appended; entries with `"enabled": false` disable matching built-ins (`pluginKey` required; optional `scope` / `goals` / `configPath` narrow the match). |
 
-In [vscode-javals](https://github.com/tsmaeder/vscode-javals), these map to `javals.references.inJars`, `javals.references.inJdk`, `javals.identifierIndex`, `javals.backend.sourceIndexer`, `javals.backend.classIndexer`, `javals.backend.compiler`, `javals.importers`, and `javals.maven.generatedSourceRules`. Changing `references.*` or `referencesCandidateCap` takes effect on the next `workspace/didChangeConfiguration` notification. Changing `identifierIndex`, `backend.*`, `importers`, or `maven.generatedSourceRules` still requires restarting the language server.
+In [vscode-javals](https://github.com/tsmaeder/vscode-javals), these map to `javals.references.inJars`, `javals.references.inJdk`, `javals.identifierIndex`, `javals.backend.sourceIndexer`, `javals.backend.classIndexer`, `javals.backend.compiler`, `javals.importers`, and `javals.maven.generatedSourceRules`. Changing `references.*`, `referencesCandidateCap`, or `workspaceSymbolCap` takes effect on the next `workspace/didChangeConfiguration` notification. Changing `identifierIndex`, `backend.*`, `importers`, or `maven.generatedSourceRules` still requires restarting the language server.
 
 ## Use with VS Code / Cursor ([vscode-javals](https://github.com/tsmaeder/vscode-javals))
 

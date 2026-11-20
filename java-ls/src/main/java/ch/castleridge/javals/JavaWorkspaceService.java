@@ -16,7 +16,15 @@ import org.eclipse.lsp4j.services.WorkspaceService;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+
+import ch.castleridge.javals.analysis.AttachedSource;
+import ch.castleridge.javals.analysis.WorkspaceSymbolSupport;
+import ch.castleridge.javals.ast.CompilationUnit;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
+import ch.castleridge.javals.indexing.index.Index;
 
 /**
  * Workspace Service implementation handling workspace-wide operations
@@ -24,9 +32,19 @@ import java.util.concurrent.CompletableFuture;
 public class JavaWorkspaceService implements WorkspaceService {
 
     private final JavaLanguageServer server;
+    /** Max workspace symbols to return; {@code <= 0} means uncapped. */
+    private volatile int workspaceSymbolCap;
 
     public JavaWorkspaceService(JavaLanguageServer server) {
         this.server = server;
+    }
+
+    void setWorkspaceSymbolCap(int workspaceSymbolCap) {
+        this.workspaceSymbolCap = workspaceSymbolCap;
+    }
+
+    int workspaceSymbolCap() {
+        return workspaceSymbolCap;
     }
 
     @Override
@@ -59,10 +77,48 @@ public class JavaWorkspaceService implements WorkspaceService {
     }
 
     @Override
-    public CompletableFuture<Either<List<? extends SymbolInformation>, List<? extends WorkspaceSymbol>>> symbol(WorkspaceSymbolParams params) {
-        // Return empty list for now - would need workspace-wide indexing
-        List<SymbolInformation> symbols = new ArrayList<>();
-        return CompletableFuture.completedFuture(Either.forLeft(symbols));
+    public CompletableFuture<Either<List<? extends SymbolInformation>, List<? extends WorkspaceSymbol>>> symbol(
+            WorkspaceSymbolParams params) {
+        return CompletableFuture.supplyAsync(() -> Either.forLeft(computeWorkspaceSymbols(params)));
+    }
+
+    private List<SymbolInformation> computeWorkspaceSymbols(WorkspaceSymbolParams params) {
+        Optional<Index> indexOpt = server.getIndexService().index();
+        if (indexOpt.isEmpty()) return List.of();
+        Index index = indexOpt.get();
+        if (!index.supportsResourcesMatching()) return List.of();
+
+        String query = params == null ? "" : params.getQuery();
+        int cap = workspaceSymbolCap;
+        List<IdentifierResource> candidates = index.resourcesMatching(query, cap);
+        if (candidates.isEmpty()) return List.of();
+
+        Map<String, String> sourceJars = server.getMbtService().sourceJarByBinaryJar();
+        JavaTextDocumentService documents = (JavaTextDocumentService) server.getTextDocumentService();
+        List<SymbolInformation> out = new ArrayList<>();
+        for (IdentifierResource entry : candidates) {
+            String candidateUri = resolveJavaUri(entry, sourceJars);
+            if (candidateUri == null) continue;
+            CompilationUnit cu = documents.compilationUnitForWorkspaceSymbol(candidateUri);
+            if (cu == null) continue;
+            if (WorkspaceSymbolSupport.collectMatching(cu, candidateUri, query, cap, out)) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static String resolveJavaUri(IdentifierResource entry, Map<String, String> sourceJars) {
+        if (entry == null) return null;
+        String path = entry.resourcePath();
+        if (path == null) return null;
+        if (path.endsWith(".java")) {
+            return entry.resourceUri();
+        }
+        if (path.endsWith(".class")) {
+            return AttachedSource.javaUri(entry.resourceUri(), entry.sourceUri(), sourceJars).orElse(null);
+        }
+        return null;
     }
 
     @Override

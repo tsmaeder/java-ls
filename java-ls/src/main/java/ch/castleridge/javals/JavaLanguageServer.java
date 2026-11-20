@@ -14,6 +14,7 @@ import org.eclipse.lsp4j.*;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.*;
 
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.UriCoding;
 
 import java.util.ArrayList;
@@ -113,6 +114,8 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
         }
         InitializationOptions.referencesCandidateCap(optionsRoot)
                 .ifPresent(documents::setReferencesCandidateCap);
+        InitializationOptions.workspaceSymbolCap(optionsRoot)
+                .ifPresent(cap -> ((JavaWorkspaceService) workspaceService).setWorkspaceSymbolCap(cap));
     }
 
     /**
@@ -185,8 +188,9 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
         // Document symbol support
         capabilities.setDocumentSymbolProvider(true);
         
-        // Workspace symbol support
-        capabilities.setWorkspaceSymbolProvider(true);
+        // Workspace symbols need inverted identifier index (name enumeration).
+        capabilities.setWorkspaceSymbolProvider(
+                identifierIndex == IdentifierIndexKind.INVERTED);
         
         // Code action support
         capabilities.setCodeActionProvider(true);

@@ -73,6 +73,22 @@ public interface Index {
     List<IdentifierResource> resourcesContaining(String simpleName);
 
     /**
+     * Whether {@link #resourcesMatching(String, int)} is supported by the
+     * active identifier index backend.
+     */
+    default boolean supportsResourcesMatching() {
+        return false;
+    }
+
+    /**
+     * Resources that contain at least one simple name matching {@code query}.
+     * Unsupported backends return an empty list. {@code limit <= 0} means uncapped.
+     */
+    default List<IdentifierResource> resourcesMatching(String query, int limit) {
+        return List.of();
+    }
+
+    /**
      * Export each identifier registration's names for cross-engine merge.
      * Bloom backends that discarded names may no-op.
      */

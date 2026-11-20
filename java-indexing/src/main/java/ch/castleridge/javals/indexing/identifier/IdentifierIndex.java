@@ -34,8 +34,25 @@ public interface IdentifierIndex {
 
     List<IdentifierResource> resourcesContaining(String simpleName);
 
+    /**
+     * Whether {@link #resourcesMatching(String, int)} can return useful results
+     * for this backend. Bloom indexes discard names and return {@code false}.
+     */
+    default boolean supportsResourcesMatching() {
+        return false;
+    }
+
+    /**
+     * Resources that contain at least one simple name matching {@code query}
+     * (substring / camel-hump; blank query matches all). Default: unsupported.
+     * {@code limit <= 0} means uncapped.
+     */
+    default List<IdentifierResource> resourcesMatching(String query, int limit) {
+        return List.of();
+    }
+
     /** Every registered resource (for export / debugging). */
-    List<IdentifierResource> allResources();
+    List<IdentifierResource> allResources(int limit);
 
     /**
      * Export each registration's names for cross-engine merge. Bloom

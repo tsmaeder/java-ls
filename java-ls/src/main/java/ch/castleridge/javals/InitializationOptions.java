@@ -70,6 +70,21 @@ final class InitializationOptions {
         return readCap(getProperty(optionsRoot, "referencesCandidateCap"));
     }
 
+    static OptionalInt workspaceSymbolCap(InitializeParams params) {
+        return workspaceSymbolCap(optionsObject(params));
+    }
+
+    /**
+     * {@code workspaceSymbolCap} from an options root. Empty when the key is absent
+     * or not a valid integer. {@code <= 0} means uncapped when applied.
+     */
+    static OptionalInt workspaceSymbolCap(Object optionsRoot) {
+        if (!hasProperty(optionsRoot, "workspaceSymbolCap")) {
+            return OptionalInt.empty();
+        }
+        return readCap(getProperty(optionsRoot, "workspaceSymbolCap"));
+    }
+
     /**
      * Find-references scope from initialize params. Absent {@code references} key yields
      * {@link References#DEFAULT}.
