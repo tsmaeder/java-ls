@@ -20,6 +20,8 @@ import java.util.function.UnaryOperator;
 
 import org.eclipse.lsp4j.InitializeParams;
 
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
+
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -250,6 +252,34 @@ final class InitializationOptions {
             compiler = readBackendName(json.get("compiler"), compiler, InitializationOptions::normalizeCompilerBackend);
         }
         return new Backend(sourceIndexer, classIndexer, compiler);
+    }
+
+    /**
+     * Identifier store used for candidate lookup ({@code bloom} or {@code inverted}).
+     * Absent / blank / unknown values yield {@link IdentifierIndexKind#BLOOM}.
+     */
+    static IdentifierIndexKind identifierIndex(InitializeParams params) {
+        return identifierIndex(optionsObject(params));
+    }
+
+    static IdentifierIndexKind identifierIndex(Object optionsRoot) {
+        if (!hasProperty(optionsRoot, "identifierIndex")) {
+            return IdentifierIndexKind.BLOOM;
+        }
+        String raw = readString(getProperty(optionsRoot, "identifierIndex"));
+        return normalizeIdentifierIndex(raw);
+    }
+
+    private static IdentifierIndexKind normalizeIdentifierIndex(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return IdentifierIndexKind.BLOOM;
+        }
+        String n = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (n) {
+            case "bloom" -> IdentifierIndexKind.BLOOM;
+            case "inverted" -> IdentifierIndexKind.INVERTED;
+            default -> IdentifierIndexKind.BLOOM;
+        };
     }
 
     private static Object optionsObject(InitializeParams params) {

@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -215,6 +217,26 @@ class InitializationOptionsTest {
         assertEquals("javac", backend.sourceIndexer());
         assertEquals("asm", backend.classIndexer());
         assertEquals("ecj", backend.compiler());
+    }
+
+    @Test
+    void identifierIndexDefaultsAndReadsConfig() {
+        assertEquals(IdentifierIndexKind.BLOOM, InitializationOptions.identifierIndex(new InitializeParams()));
+        assertEquals(IdentifierIndexKind.BLOOM, InitializationOptions.identifierIndex(Map.of()));
+        assertEquals(IdentifierIndexKind.BLOOM,
+                InitializationOptions.identifierIndex(Map.of("identifierIndex", "bloom")));
+        assertEquals(IdentifierIndexKind.INVERTED,
+                InitializationOptions.identifierIndex(Map.of("identifierIndex", "INVERTED")));
+        assertEquals(IdentifierIndexKind.BLOOM,
+                InitializationOptions.identifierIndex(Map.of("identifierIndex", "unknown")));
+        assertEquals(IdentifierIndexKind.BLOOM,
+                InitializationOptions.identifierIndex(Map.of("identifierIndex", "")));
+
+        JsonObject json = new JsonObject();
+        json.addProperty("identifierIndex", "inverted");
+        InitializeParams params = new InitializeParams();
+        params.setInitializationOptions(json);
+        assertEquals(IdentifierIndexKind.INVERTED, InitializationOptions.identifierIndex(params));
     }
 
     @Test

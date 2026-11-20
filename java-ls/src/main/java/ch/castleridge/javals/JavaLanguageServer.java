@@ -18,6 +18,7 @@ import ch.castleridge.javals.indexing.index.UriCoding;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -132,11 +133,14 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                 ch.castleridge.javals.indexing.source.SourceIndexer.of(backend.sourceIndexer()));
         indexService.setBytecodeIndexer(
                 ch.castleridge.javals.indexing.bytecode.BytecodeIndexer.of(backend.classIndexer()));
+        var identifierIndex = InitializationOptions.identifierIndex(params);
+        indexService.setIdentifierIndexKind(identifierIndex);
         rebindWorkspaceCompiler();
         logMessage(MessageType.Info,
                 "Backend: sourceIndexer=" + backend.sourceIndexer()
                         + ", classIndexer=" + backend.classIndexer()
                         + ", compiler=" + backend.compiler());
+        logMessage(MessageType.Info, "Identifier index: " + identifierIndex.name().toLowerCase(Locale.ROOT));
 
         List<Path> roots = WorkspaceBootstrap.workspaceRoots(params);
         this.workspaceRoots = List.copyOf(roots);

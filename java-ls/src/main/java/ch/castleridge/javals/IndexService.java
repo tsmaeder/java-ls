@@ -45,6 +45,7 @@ import org.eclipse.lsp4j.FileChangeType;
 import org.eclipse.lsp4j.FileEvent;
 import org.eclipse.lsp4j.MessageType;
 
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.index.UriCoding;
@@ -70,6 +71,7 @@ public final class IndexService {
     private volatile SourceIndexer sourceIndexer = SourceIndexer.javac();
     private volatile BytecodeIndexer bytecodeIndexer = BytecodeIndexer.asm();
     private volatile FileIndexerRegistry fileIndexers = FileIndexerRegistry.defaults();
+    private volatile IdentifierIndexKind identifierIndexKind = IdentifierIndexKind.BLOOM;
 
     public IndexService(JavaLanguageServer server) {
         this.server = server;
@@ -83,6 +85,14 @@ public final class IndexService {
     public void setBytecodeIndexer(BytecodeIndexer bytecodeIndexer) {
         this.bytecodeIndexer = bytecodeIndexer == null ? BytecodeIndexer.asm() : bytecodeIndexer;
         rebuildFileIndexers();
+    }
+
+    public void setIdentifierIndexKind(IdentifierIndexKind kind) {
+        this.identifierIndexKind = kind == null ? IdentifierIndexKind.BLOOM : kind;
+    }
+
+    IdentifierIndexKind identifierIndexKind() {
+        return identifierIndexKind;
     }
 
     private void rebuildFileIndexers() {
@@ -192,7 +202,7 @@ public final class IndexService {
             return;
         }
         try {
-            Index index = new InMemoryIndex();
+            Index index = new InMemoryIndex(identifierIndexKind);
             index.addChangedListener(this::notifyIndexChanged);
             List<SourceRoot> roots = sourceRoots == null ? List.of() : List.copyOf(sourceRoots);
             Map<String, InputSource> byUri = inputsByUri(sources);
