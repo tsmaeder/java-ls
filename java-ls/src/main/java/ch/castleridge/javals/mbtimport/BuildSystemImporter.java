@@ -12,12 +12,17 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 
 import org.eclipse.lsp4j.MessageType;
@@ -110,13 +115,37 @@ public final class BuildSystemImporter implements WorkspaceBuildImport {
     public void importAndMerge(Path workspace, BiConsumer<MessageType, String> log) {
         Path ws = workspace.toAbsolutePath().normalize();
         List<String> systems = List.copyOf(scripts.keySet());
-        for (String system : systems) {
-            runOne(system, ws, log);
+        BiConsumer<MessageType, String> syncLog = (type, message) -> {
+            synchronized (log) {
+                log.accept(type, message);
+            }
+        };
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<?>> futures = new ArrayList<>(systems.size());
+            for (String system : systems) {
+                futures.add(executor.submit(() -> runOne(system, ws, syncLog)));
+            }
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    for (Future<?> remaining : futures) {
+                        remaining.cancel(true);
+                    }
+                    syncLog.accept(MessageType.Error, "Build-system importers interrupted");
+                    return;
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    syncLog.accept(
+                            MessageType.Error, "Build-system importer failed: " + cause.getMessage());
+                }
+            }
         }
         try {
-            MbtFragmentMerge.mergeIfNeeded(ws, systems, log);
+            MbtFragmentMerge.mergeIfNeeded(ws, systems, syncLog);
         } catch (IOException e) {
-            log.accept(MessageType.Error, "Failed to merge mbt fragments: " + e.getMessage());
+            syncLog.accept(MessageType.Error, "Failed to merge mbt fragments: " + e.getMessage());
         }
     }
 

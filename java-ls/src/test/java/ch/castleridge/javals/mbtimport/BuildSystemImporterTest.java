@@ -13,8 +13,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -122,6 +125,58 @@ class BuildSystemImporterTest {
         assertEquals(BuildSystemImporter.DEFAULT_MAVEN_IMPORTER, resolved.get(BuildSystems.MAVEN));
         assertEquals(BuildSystemImporter.DEFAULT_GRADLE_IMPORTER, resolved.get(BuildSystems.GRADLE));
         assertEquals("/tools/custom-importer.jar", resolved.get("custom"));
+    }
+
+    @Test
+    void runsMultipleImportersInParallel() throws Exception {
+        Path workspace = temp.resolve("ws");
+        Files.createDirectories(workspace);
+        Path mavenJar = temp.resolve("maven-extractor.jar");
+        Path gradleJar = temp.resolve("gradle-extractor.jar");
+        Files.writeString(mavenJar, "fake");
+        Files.writeString(gradleJar, "fake");
+
+        CountDownLatch bothEntered = new CountDownLatch(2);
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger peakInFlight = new AtomicInteger();
+        AtomicInteger runs = new AtomicInteger();
+
+        Map<String, String> scripts = new LinkedHashMap<>();
+        scripts.put(BuildSystems.MAVEN, mavenJar.toString());
+        scripts.put(BuildSystems.GRADLE, gradleJar.toString());
+
+        BuildSystemImporter importer = new BuildSystemImporter(scripts, (command, log) -> {
+            runs.incrementAndGet();
+            int current = inFlight.incrementAndGet();
+            peakInFlight.accumulateAndGet(current, Math::max);
+            bothEntered.countDown();
+            assertTrue(bothEntered.await(5, TimeUnit.SECONDS), "importers did not overlap");
+            Path output = Path.of(command.get(command.indexOf("--output") + 1));
+            Files.createDirectories(output.getParent());
+            String system = output.getFileName().toString().startsWith("mbt.json.maven") ? "maven" : "gradle";
+            Files.writeString(
+                    output,
+                    """
+                    {
+                      "namespaces": { "%s:ns": { "sources": ["/s"] } },
+                      "dependencyModules": []
+                    }
+                    """
+                            .formatted(system));
+            inFlight.decrementAndGet();
+            return 0;
+        });
+
+        importer.importAndMerge(workspace, (t, m) -> {});
+
+        assertEquals(2, runs.get());
+        assertTrue(peakInFlight.get() >= 2, "expected overlapping importer runs, peak=" + peakInFlight.get());
+        assertTrue(Files.isRegularFile(BuildSystems.fragmentPath(workspace, BuildSystems.MAVEN)));
+        assertTrue(Files.isRegularFile(BuildSystems.fragmentPath(workspace, BuildSystems.GRADLE)));
+        assertTrue(Files.isRegularFile(BuildSystems.mergedPath(workspace)));
+        String merged = Files.readString(BuildSystems.mergedPath(workspace));
+        assertTrue(merged.contains("maven:ns"));
+        assertTrue(merged.contains("gradle:ns"));
     }
 
     @Test
