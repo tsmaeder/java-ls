@@ -49,6 +49,10 @@ import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.index.UriCoding;
+import ch.castleridge.javals.indexing.shard.DelegationPolicy;
+import ch.castleridge.javals.indexing.shard.FanoutIndex;
+import ch.castleridge.javals.indexing.shard.IndexServerDescriptor;
+import ch.castleridge.javals.indexing.shard.IndexServerSession;
 
 /**
  * Manages the workspace {@link Index}: runs the {@link Scanner} over
@@ -72,9 +76,37 @@ public final class IndexService {
     private volatile BytecodeIndexer bytecodeIndexer = BytecodeIndexer.asm();
     private volatile FileIndexerRegistry fileIndexers = FileIndexerRegistry.defaults();
     private volatile IdentifierIndexKind identifierIndexKind = IdentifierIndexKind.BLOOM;
+    private volatile DelegationPolicy delegationPolicy = DelegationPolicy.LOCAL_ONLY;
+    private volatile List<IndexServerDescriptor> serverDescriptors = List.of();
+    private volatile Map<String, IndexServerSession> remoteSessions = Map.of();
 
     public IndexService(JavaLanguageServer server) {
         this.server = server;
+    }
+
+    /**
+     * Bind remote index-server sessions. Descriptors drive {@link DelegationPolicy};
+     * {@code sessionsById} must use the same ids. Empty sessions keeps monolithic
+     * in-process indexing.
+     */
+    public void configureShards(
+            List<IndexServerDescriptor> descriptors,
+            Map<String, IndexServerSession> sessionsById,
+            DelegationPolicy policy) {
+        Map<String, IndexServerSession> previous = this.remoteSessions;
+        this.serverDescriptors = descriptors == null ? List.of() : List.copyOf(descriptors);
+        this.remoteSessions = sessionsById == null ? Map.of() : Map.copyOf(sessionsById);
+        this.delegationPolicy = policy == null ? DelegationPolicy.LOCAL_ONLY : policy;
+        for (IndexServerSession s : previous.values()) {
+            if (sessionsById != null && sessionsById.containsValue(s)) {
+                continue;
+            }
+            try {
+                s.close();
+            } catch (Exception ignored) {
+                // best-effort
+            }
+        }
     }
 
     public void setSourceIndexer(SourceIndexer sourceIndexer) {
@@ -202,7 +234,8 @@ public final class IndexService {
             return;
         }
         try {
-            Index index = new InMemoryIndex(identifierIndexKind);
+            IndexBuild built = buildIndex(sources);
+            Index index = built.index();
             index.addChangedListener(this::notifyIndexChanged);
             List<SourceRoot> roots = sourceRoots == null ? List.of() : List.copyOf(sourceRoots);
             Map<String, InputSource> byUri = inputsByUri(sources);
@@ -212,14 +245,18 @@ public final class IndexService {
             IndexingProgress progress = IndexingProgress.open(server);
             progress.begin();
             ScanResult scan;
-            ScanCollector collector = findScanCollector(sources);
+            ScanCollector collector = findScanCollector(built.localSources());
             try {
                 Scanner scanner = new Scanner(fileIndexers);
-                scan = scanner.scan(sources, index, progress::fileIndexed);
+                scan = scanner.scan(built.localSources(), index, progress::fileIndexed);
             } finally {
                 // End before the "Indexed" ready log so awaitIndexReady cannot
                 // return while a late progress end is still in flight.
                 progress.end(null);
+            }
+            if (!built.delegatedSources().isEmpty()) {
+                log(MessageType.Info, "Delegated " + built.delegatedSources().size()
+                        + " sources to index servers");
             }
             logScanResult(index, sources, scan, collector);
         } catch (RuntimeException e) {
@@ -292,23 +329,34 @@ public final class IndexService {
             }
         }
 
+        FanoutIndex fanout = index instanceof FanoutIndex f ? f : null;
+
         for (String uri : dropped) {
             index.putSource(uri, index.newEmpty());
+            if (fanout != null) {
+                fanout.unassign(uri);
+            }
             log(MessageType.Log, "Index removed source " + uri);
         }
         for (InputSource src : replaced) {
             index.putSource(src.sourceUri(), index.newEmpty());
+            if (fanout != null) {
+                fanout.unassign(src.sourceUri());
+            }
             log(MessageType.Log, "Index clearing changed source " + src.sourceUri());
         }
 
-        List<InputSource> toScan = new ArrayList<>(added.size() + replaced.size());
-        toScan.addAll(added);
-        toScan.addAll(replaced);
+        List<InputSource> toScanLocal = new ArrayList<>();
+        List<InputSource> toDelegate = new ArrayList<>();
+        List<InputSource> pending = new ArrayList<>(added.size() + replaced.size());
+        pending.addAll(added);
+        pending.addAll(replaced);
+        partitionSources(pending, toScanLocal, toDelegate, fanout);
 
         List<SourceRoot> roots = newRoots == null ? List.of() : List.copyOf(newRoots);
         state.set(new State(index, roots, Map.copyOf(newByUri), Map.copyOf(newFingerprints)));
 
-        if (toScan.isEmpty()) {
+        if (toScanLocal.isEmpty() && toDelegate.isEmpty()) {
             log(MessageType.Info, "Index inputs unchanged (" + newByUri.size() + " sources)");
             return;
         }
@@ -316,19 +364,68 @@ public final class IndexService {
         IndexingProgress progress = IndexingProgress.open(server);
         progress.begin();
         ScanResult scan;
-        ScanCollector collector = findScanCollector(toScan);
+        ScanCollector collector = findScanCollector(toScanLocal);
         try {
             Scanner scanner = new Scanner(fileIndexers);
-            scan = scanner.scan(toScan, index, progress::fileIndexed);
+            scan = scanner.scan(toScanLocal, index, progress::fileIndexed);
         } finally {
             progress.end(null);
         }
         log(MessageType.Info, "Index delta: dropped=" + dropped.size()
                 + ", added=" + added.size()
                 + ", replaced=" + replaced.size()
+                + ", delegated=" + toDelegate.size()
                 + " in " + scan.elapsedMs() + " ms");
-        logScanResult(index, toScan, scan, collector);
+        logScanResult(index, pending, scan, collector);
     }
+
+    private IndexBuild buildIndex(Collection<InputSource> sources) {
+        Map<String, IndexServerSession> sessions = remoteSessions;
+        InMemoryIndex local = new InMemoryIndex(identifierIndexKind);
+        FanoutIndex fanout = sessions.isEmpty() ? null : new FanoutIndex(local, sessions);
+        Index index = fanout != null ? fanout : local;
+
+        List<InputSource> localSources = new ArrayList<>();
+        List<InputSource> delegated = new ArrayList<>();
+        partitionSources(sources, localSources, delegated, fanout);
+        return new IndexBuild(index, localSources, delegated);
+    }
+
+    private void partitionSources(
+            Collection<InputSource> sources,
+            List<InputSource> localOut,
+            List<InputSource> delegatedOut,
+            FanoutIndex fanout) {
+        List<IndexServerDescriptor> descriptors = serverDescriptors;
+        DelegationPolicy policy = delegationPolicy;
+        Map<String, IndexServerSession> sessions = remoteSessions;
+
+        for (InputSource src : sources) {
+            if (src == null || src.sourceUri() == null) {
+                continue;
+            }
+            var choice = policy.delegate(src.sourceUri(), descriptors);
+            if (choice.isPresent() && sessions.containsKey(choice.get().id())) {
+                String id = choice.get().id();
+                IndexServerSession session = sessions.get(id);
+                session.ensureIndexed(src);
+                if (fanout != null) {
+                    fanout.assignRemote(src.sourceUri(), id);
+                }
+                delegatedOut.add(src);
+            } else {
+                if (fanout != null) {
+                    fanout.assignLocal(src.sourceUri());
+                }
+                localOut.add(src);
+            }
+        }
+        if (fanout != null) {
+            fanout.syncAllInterestFilters();
+        }
+    }
+
+    private record IndexBuild(Index index, List<InputSource> localSources, List<InputSource> delegatedSources) {}
 
     private void logScanResult(Index index, Collection<InputSource> sources, ScanResult scan,
                                ScanCollector collector) {
