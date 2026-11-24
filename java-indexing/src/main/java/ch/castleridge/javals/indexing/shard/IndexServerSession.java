@@ -29,7 +29,9 @@ public interface IndexServerSession extends AutoCloseable {
     Set<String> interestFilter();
 
     /**
-     * Ensure {@code source} is indexed on the server (rescan if already present).
+     * Ensure {@code source} is indexed on the server. Skips wipe+scan when the
+     * source is already present at a matching size/mtime fingerprint; rescans
+     * when missing, fingerprint-changed, or fingerprint unreadable.
      * Does not automatically add the URI to the interest filter.
      */
     void ensureIndexed(InputSource source);

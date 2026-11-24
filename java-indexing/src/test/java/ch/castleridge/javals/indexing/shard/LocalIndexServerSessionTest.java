@@ -14,7 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
+import java.nio.file.attribute.FileTime;
 import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -77,6 +77,91 @@ class LocalIndexServerSessionTest {
             s1.dropSource(input.sourceUri());
             assertFalse(s1.contains("C"));
             assertFalse(s2.contains("C"));
+        }
+    }
+
+    @Test
+    void ensureIndexedSkipsWhenFingerprintUnchanged() throws Exception {
+        Path jar = writeSourceJar(temp.resolve("skip.jar"), "Skip.java", "package p; class Skip {}");
+        JarInput input = new JarInput(jar);
+        long originalSize = Files.size(jar);
+        FileTime originalMtime = Files.getLastModifiedTime(jar);
+
+        try (LocalIndexServer server = new LocalIndexServer(registry(), null);
+                IndexServerSession session = server.openSession()) {
+            session.ensureIndexed(input);
+            session.setInterestFilter(Set.of(input.sourceUri()));
+            assertTrue(session.contains("p/Skip"));
+            assertEquals(1, session.entryCount());
+
+            // Different jar contents, but size+mtime forged to match the stored
+            // fingerprint — ensure must skip and keep the old index entries.
+            writeSourceJar(jar, "Other.java", "package p; class Other {}");
+            byte[] changed = Files.readAllBytes(jar);
+            if (changed.length < originalSize) {
+                byte[] padded = new byte[(int) originalSize];
+                System.arraycopy(changed, 0, padded, 0, changed.length);
+                Files.write(jar, padded);
+            } else if (changed.length > originalSize) {
+                // Rebuild with a shorter source name so the jar fits.
+                writeSourceJar(jar, "O.java", "package p; class O {}");
+                changed = Files.readAllBytes(jar);
+                byte[] padded = new byte[(int) originalSize];
+                System.arraycopy(changed, 0, padded, 0, Math.min(changed.length, padded.length));
+                Files.write(jar, padded);
+            }
+            assertEquals(originalSize, Files.size(jar));
+            Files.setLastModifiedTime(jar, originalMtime);
+
+            session.ensureIndexed(input);
+            assertTrue(session.contains("p/Skip"));
+            assertFalse(session.contains("p/Other"));
+            assertFalse(session.contains("p/O"));
+            assertEquals(1, session.entryCount());
+        }
+    }
+
+    @Test
+    void ensureIndexedRescansWhenFingerprintChanges() throws Exception {
+        Path jar = temp.resolve("chg.jar");
+        writeSourceJar(jar, "Old.java", "package p; class Old {}");
+        JarInput input = new JarInput(jar);
+
+        try (LocalIndexServer server = new LocalIndexServer(registry(), null);
+                IndexServerSession session = server.openSession()) {
+            session.ensureIndexed(input);
+            session.setInterestFilter(Set.of(input.sourceUri()));
+            assertTrue(session.contains("p/Old"));
+            assertFalse(session.contains("p/New"));
+
+            writeSourceJar(jar, "New.java", "package p; class New {}");
+            Files.setLastModifiedTime(jar, FileTime.fromMillis(System.currentTimeMillis() + 2_000L));
+
+            session.ensureIndexed(input);
+            assertFalse(session.contains("p/Old"));
+            assertTrue(session.contains("p/New"));
+            assertEquals(1, session.entryCount());
+        }
+    }
+
+    @Test
+    void ensureIndexedRescansAfterDrop() throws Exception {
+        Path jar = writeSourceJar(temp.resolve("drop.jar"), "D.java", "package p; class D {}");
+        JarInput input = new JarInput(jar);
+
+        try (LocalIndexServer server = new LocalIndexServer(registry(), null);
+                IndexServerSession session = server.openSession()) {
+            session.ensureIndexed(input);
+            session.setInterestFilter(Set.of(input.sourceUri()));
+            assertTrue(session.contains("p/D"));
+
+            session.dropSource(input.sourceUri());
+            assertFalse(session.contains("p/D"));
+
+            session.ensureIndexed(input);
+            session.setInterestFilter(Set.of(input.sourceUri()));
+            assertTrue(session.contains("p/D"));
+            assertEquals(1, session.entryCount());
         }
     }
 

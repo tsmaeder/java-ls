@@ -6,6 +6,8 @@
  */
 package ch.castleridge.javals.indexing.shard;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -13,6 +15,7 @@ import ch.castleridge.javals.indexing.FileIndexerRegistry;
 import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.scan.Scanner;
+import ch.castleridge.javals.indexing.scan.SourceFingerprint;
 
 /**
  * In-process index server: one shared {@link InMemoryIndex}, many filtered
@@ -23,6 +26,8 @@ public final class LocalIndexServer implements AutoCloseable {
 
     private final InMemoryIndex index;
     private final FileIndexerRegistry indexers;
+    /** sourceUri → fingerprint of the last successful scan; guarded by {@link #lock}. */
+    private final Map<String, SourceFingerprint> fingerprints = new HashMap<>();
     private final ReentrantLock lock = new ReentrantLock();
     private volatile boolean closed;
 
@@ -60,15 +65,27 @@ public final class LocalIndexServer implements AutoCloseable {
         if (source == null || source.sourceUri() == null) {
             return;
         }
-        index.putSource(source.sourceUri(), index.newEmpty());
+        String uri = source.sourceUri();
+        SourceFingerprint next = SourceFingerprint.of(source);
+        SourceFingerprint prev = fingerprints.get(uri);
+        if (next != null && next.equals(prev)) {
+            return;
+        }
+        index.putSource(uri, index.newEmpty());
         Scanner scanner = new Scanner(indexers);
         scanner.scan(java.util.List.of(source), index);
+        if (next != null) {
+            fingerprints.put(uri, next);
+        } else {
+            fingerprints.remove(uri);
+        }
     }
 
     void dropSourceLocked(String sourceUri) {
         if (sourceUri == null) {
             return;
         }
+        fingerprints.remove(sourceUri);
         index.putSource(sourceUri, index.newEmpty());
     }
 

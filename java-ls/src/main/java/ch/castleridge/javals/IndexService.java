@@ -15,7 +15,6 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -35,11 +34,11 @@ import ch.castleridge.javals.indexing.cli.HeapSizeEstimator;
 import ch.castleridge.javals.indexing.scan.DirInput;
 import ch.castleridge.javals.indexing.scan.InputSource;
 import ch.castleridge.javals.indexing.scan.JarInput;
-import ch.castleridge.javals.indexing.scan.JrtInput;
 import ch.castleridge.javals.indexing.scan.ScanCollector;
 import ch.castleridge.javals.indexing.scan.ScanResult;
 import ch.castleridge.javals.indexing.scan.ScanStats;
 import ch.castleridge.javals.indexing.scan.Scanner;
+import ch.castleridge.javals.indexing.scan.SourceFingerprint;
 import ch.castleridge.javals.indexing.source.SourceIndexer;
 import org.eclipse.lsp4j.FileChangeType;
 import org.eclipse.lsp4j.FileEvent;
@@ -476,38 +475,12 @@ public final class IndexService {
         Map<String, SourceFingerprint> out = new HashMap<>();
         for (InputSource src : sources) {
             if (src == null || src.sourceUri() == null) continue;
-            SourceFingerprint fp = fingerprint(src);
+            SourceFingerprint fp = SourceFingerprint.of(src);
             if (fp != null) {
                 out.put(src.sourceUri(), fp);
             }
         }
         return out;
-    }
-
-    static SourceFingerprint fingerprint(InputSource src) {
-        if (src instanceof JarInput jar) {
-            return fingerprintPath(jar.jar());
-        }
-        if (src instanceof JrtInput jrt) {
-            Path release = jrt.javaHome.resolve("release");
-            if (Files.isRegularFile(release)) {
-                return fingerprintPath(release);
-            }
-            return fingerprintPath(jrt.javaHome);
-        }
-        return null;
-    }
-
-    private static SourceFingerprint fingerprintPath(Path path) {
-        if (path == null) return null;
-        try {
-            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
-            long size = attrs.isDirectory() ? 0L : attrs.size();
-            long mtime = attrs.lastModifiedTime().toMillis();
-            return new SourceFingerprint(size, mtime);
-        } catch (IOException e) {
-            return null;
-        }
     }
 
     private static ScanCollector findScanCollector(Collection<InputSource> sources) {
@@ -546,8 +519,6 @@ public final class IndexService {
             return new State(null, List.of(), Map.of(), Map.of());
         }
     }
-
-    record SourceFingerprint(long size, long mtimeMillis) {}
 
     public record SourceRoot(Path path, String sourceUri) {}
 
