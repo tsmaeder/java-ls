@@ -273,7 +273,7 @@ final class InitializationOptions {
 
     /**
      * Remote index servers from {@code indexServers}: array of
-     * {@code { id, endpoint, role? }}. Empty when absent.
+     * {@code { id, endpoint, roles? }}. Empty when absent.
      */
     static List<IndexServerDescriptor> indexServers(InitializeParams params) {
         return indexServers(optionsObject(params));
@@ -322,20 +322,20 @@ final class InitializationOptions {
         if (item instanceof Map<?, ?> map) {
             String id = readString(map.get("id"));
             String endpoint = readString(map.get("endpoint"));
-            String role = readString(map.get("role"));
+            List<String> roles = readStringList(map.get("roles"));
             if (id == null || id.isBlank() || endpoint == null || endpoint.isBlank()) {
                 return null;
             }
-            return new IndexServerDescriptor(id, endpoint, role == null ? "" : role);
+            return new IndexServerDescriptor(id, endpoint, roles);
         }
         if (item instanceof JsonObject json) {
             String id = readString(json.get("id"));
             String endpoint = readString(json.get("endpoint"));
-            String role = readString(json.get("role"));
+            List<String> roles = readStringList(json.get("roles"));
             if (id == null || id.isBlank() || endpoint == null || endpoint.isBlank()) {
                 return null;
             }
-            return new IndexServerDescriptor(id, endpoint, role == null ? "" : role);
+            return new IndexServerDescriptor(id, endpoint, roles);
         }
         return null;
     }
@@ -401,6 +401,36 @@ final class InitializationOptions {
             if (p.isString()) return p.getAsString();
         }
         return null;
+    }
+
+    private static List<String> readStringList(Object value) {
+        if (value == null) {
+            return List.of();
+        }
+        if (value instanceof List<?> list) {
+            java.util.ArrayList<String> out = new java.util.ArrayList<>();
+            for (Object el : list) {
+                String s = readString(el);
+                if (s != null && !s.isBlank()) {
+                    out.add(s);
+                }
+            }
+            return List.copyOf(out);
+        }
+        if (value instanceof JsonArray array) {
+            java.util.ArrayList<String> out = new java.util.ArrayList<>();
+            for (JsonElement el : array) {
+                String s = readString(el);
+                if (s != null && !s.isBlank()) {
+                    out.add(s);
+                }
+            }
+            return List.copyOf(out);
+        }
+        if (value instanceof JsonElement el && el.isJsonArray()) {
+            return readStringList(el.getAsJsonArray());
+        }
+        return List.of();
     }
 
     private static String readBackendName(Object value, String defaultValue, UnaryOperator<String> normalize) {

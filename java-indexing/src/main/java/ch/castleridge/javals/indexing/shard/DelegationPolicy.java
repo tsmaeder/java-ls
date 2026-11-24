@@ -29,8 +29,9 @@ public interface DelegationPolicy {
      *
      * <ul>
      *   <li>{@code local} — {@link #LOCAL_ONLY}
-     *   <li>{@code maven-jdk} — jars under a Maven repo path → server role/id
-     *       {@code maven}; {@code jrt:} / JDK home → {@code jdk}
+     *   <li>{@code maven-jdk} — jars under a Maven repo path → server with
+     *       id/role {@code maven}; {@code jrt:} / JDK home → {@code jdk}
+     *       (one descriptor may list both roles)
      * </ul>
      */
     static DelegationPolicy named(String name) {
@@ -45,8 +46,9 @@ public interface DelegationPolicy {
     }
 
     /**
-     * Route Maven-repository jars to the server with id/role {@code maven},
-     * and JRT / JDK homes to {@code jdk}. Everything else stays local.
+     * Route Maven-repository jars to the server with id or a role {@code maven},
+     * and JRT / JDK homes to {@code jdk}. One descriptor may advertise both
+     * roles. Everything else stays local.
      */
     static DelegationPolicy mavenAndJdk() {
         return (sourceUri, servers) -> {
@@ -67,9 +69,13 @@ public interface DelegationPolicy {
             List<IndexServerDescriptor> servers, String key) {
         String needle = key.toLowerCase(Locale.ROOT);
         for (IndexServerDescriptor d : servers) {
-            if (needle.equals(d.id().toLowerCase(Locale.ROOT))
-                    || needle.equals(d.role().toLowerCase(Locale.ROOT))) {
+            if (needle.equals(d.id().toLowerCase(Locale.ROOT))) {
                 return Optional.of(d);
+            }
+            for (String role : d.roles()) {
+                if (role != null && needle.equals(role.toLowerCase(Locale.ROOT))) {
+                    return Optional.of(d);
+                }
             }
         }
         return Optional.empty();

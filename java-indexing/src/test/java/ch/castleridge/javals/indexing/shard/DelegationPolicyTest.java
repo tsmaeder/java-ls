@@ -17,8 +17,10 @@ class DelegationPolicyTest {
 
     @Test
     void mavenJdkRoutesByUriShape() {
-        IndexServerDescriptor maven = new IndexServerDescriptor("maven", "127.0.0.1:1", "maven");
-        IndexServerDescriptor jdk = new IndexServerDescriptor("jdk", "127.0.0.1:2", "jdk");
+        IndexServerDescriptor maven = new IndexServerDescriptor(
+                "maven", "127.0.0.1:1", List.of("maven"));
+        IndexServerDescriptor jdk = new IndexServerDescriptor(
+                "jdk", "127.0.0.1:2", List.of("jdk"));
         List<IndexServerDescriptor> servers = List.of(maven, jdk);
         DelegationPolicy policy = DelegationPolicy.mavenAndJdk();
 
@@ -29,6 +31,21 @@ class DelegationPolicyTest {
                 "jdk:///usr/lib/jvm/jdk-21!/",
                 servers).orElseThrow());
         assertTrue(policy.delegate("file:///workspace/src/", servers).isEmpty());
+    }
+
+    @Test
+    void mavenJdkRoutesBothRolesOnOneServer() {
+        IndexServerDescriptor shared = new IndexServerDescriptor(
+                "shared", "127.0.0.1:1", List.of("maven", "jdk"));
+        List<IndexServerDescriptor> servers = List.of(shared);
+        DelegationPolicy policy = DelegationPolicy.mavenAndJdk();
+
+        assertEquals(shared, policy.delegate(
+                "jar:file:///Users/me/.m2/repository/com/foo/bar/1.0/bar-1.0.jar!/",
+                servers).orElseThrow());
+        assertEquals(shared, policy.delegate(
+                "jrt:/",
+                servers).orElseThrow());
     }
 
     @Test

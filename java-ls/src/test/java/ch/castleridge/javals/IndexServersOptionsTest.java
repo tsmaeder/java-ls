@@ -26,14 +26,18 @@ class IndexServersOptionsTest {
         params.setInitializationOptions(Map.of(
                 "delegationPolicy", "maven-jdk",
                 "indexServers", List.of(
-                        Map.of("id", "maven", "endpoint", "127.0.0.1:9001", "role", "maven"),
+                        Map.of(
+                                "id", "maven",
+                                "endpoint", "127.0.0.1:9001",
+                                "roles", List.of("maven")),
                         Map.of("id", "jdk", "endpoint", "127.0.0.1:9002"))));
 
         List<IndexServerDescriptor> servers = InitializationOptions.indexServers(params);
         assertEquals(2, servers.size());
         assertEquals("maven", servers.get(0).id());
         assertEquals("127.0.0.1:9001", servers.get(0).endpoint());
-        assertEquals("maven", servers.get(0).role());
+        assertEquals(List.of("maven"), servers.get(0).roles());
+        assertTrue(servers.get(1).roles().isEmpty());
 
         DelegationPolicy policy = InitializationOptions.delegationPolicy(params);
         assertEquals(
@@ -41,6 +45,28 @@ class IndexServersOptionsTest {
                 policy.delegate(
                         "jar:file:///home/u/.m2/repository/a/b/1/b-1.jar!/",
                         servers).orElseThrow());
+    }
+
+    @Test
+    void parsesMultipleRolesOnOneServer() {
+        InitializeParams params = new InitializeParams();
+        params.setInitializationOptions(Map.of(
+                "delegationPolicy", "maven-jdk",
+                "indexServers", List.of(
+                        Map.of(
+                                "id", "shared",
+                                "endpoint", "127.0.0.1:9001",
+                                "roles", List.of("maven", "jdk")))));
+
+        List<IndexServerDescriptor> servers = InitializationOptions.indexServers(params);
+        assertEquals(1, servers.size());
+        assertEquals(List.of("maven", "jdk"), servers.get(0).roles());
+
+        DelegationPolicy policy = InitializationOptions.delegationPolicy(params);
+        assertEquals(servers.get(0), policy.delegate(
+                "jar:file:///home/u/.m2/repository/a/b/1/b-1.jar!/",
+                servers).orElseThrow());
+        assertEquals(servers.get(0), policy.delegate("jrt:/", servers).orElseThrow());
     }
 
     @Test
