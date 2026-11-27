@@ -16,13 +16,8 @@ import org.eclipse.lsp4j.services.*;
 
 import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.UriCoding;
-import ch.castleridge.javals.indexing.shard.DelegationPolicy;
-import ch.castleridge.javals.indexing.shard.IndexServerDescriptor;
-import ch.castleridge.javals.indexing.shard.IndexServerSession;
-import ch.castleridge.javals.indexing.shard.RemoteIndexServerSession;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -87,36 +82,6 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                 mbtService));
     }
 
-    private void configureIndexShards(InitializeParams params) {
-        List<IndexServerDescriptor> servers = InitializationOptions.indexServers(params);
-        DelegationPolicy policy = InitializationOptions.delegationPolicy(params);
-        Map<String, IndexServerSession> sessions = new LinkedHashMap<>();
-        for (IndexServerDescriptor d : servers) {
-            try {
-                if (d.endpoint().startsWith("local:")) {
-                    logMessage(MessageType.Warning,
-                            "indexServers endpoint " + d.endpoint()
-                                    + " is in-process only; use host:port for TCP");
-                    continue;
-                }
-                sessions.put(d.id(), RemoteIndexServerSession.connect(d.endpoint()));
-                logMessage(MessageType.Info,
-                        "Connected index server id=" + d.id() + " endpoint=" + d.endpoint());
-            } catch (Exception e) {
-                logMessage(MessageType.Error,
-                        "Failed to connect index server " + d.id() + " at " + d.endpoint()
-                                + ": " + e.getMessage());
-            }
-        }
-        indexService.configureShards(servers, sessions, policy);
-        if (!servers.isEmpty()) {
-            logMessage(MessageType.Info,
-                    "Index sharding: " + sessions.size() + "/" + servers.size()
-                            + " servers connected, policy="
-                            + (policy == DelegationPolicy.LOCAL_ONLY ? "local" : "custom"));
-        }
-    }
-
     public IndexService getIndexService() {
         return indexService;
     }
@@ -173,7 +138,6 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                 ch.castleridge.javals.indexing.bytecode.BytecodeIndexer.of(backend.classIndexer()));
         var identifierIndex = InitializationOptions.identifierIndex(params);
         indexService.setIdentifierIndexKind(identifierIndex);
-        configureIndexShards(params);
         rebindWorkspaceCompiler();
         logMessage(MessageType.Info,
                 "Backend: sourceIndexer=" + backend.sourceIndexer()
@@ -481,7 +445,6 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
     public CompletableFuture<Object> shutdown() {
         errorCode = 0;
         mbtReloadScheduler.shutdownNow();
-        indexService.configureShards(List.of(), Map.of(), DelegationPolicy.LOCAL_ONLY);
         return CompletableFuture.completedFuture(null);
     }
 

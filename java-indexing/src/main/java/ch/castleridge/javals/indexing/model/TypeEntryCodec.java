@@ -11,7 +11,6 @@
 package ch.castleridge.javals.indexing.model;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -73,28 +72,11 @@ public final class TypeEntryCodec {
 
     private TypeEntryCodec() {}
 
-    /**
-     * Encode for cross-process transfer: strings are embedded as UTF-8 rather
-     * than {@link StringTable} ids (which are process-local).
-     */
-    public static byte[] encodeTransfer(TypeEntry entry) {
-        return encode(entry, true);
-    }
-
-    /** Decode a blob produced by {@link #encodeTransfer(TypeEntry)}. */
-    public static TypeEntry decodeTransfer(byte[] blob) {
-        return decode(blob, true);
-    }
-
     public static byte[] encode(TypeEntry entry) {
-        return encode(entry, false);
-    }
-
-    private static byte[] encode(TypeEntry entry, boolean transfer) {
         if (entry == null) {
             throw new IllegalArgumentException("entry must not be null");
         }
-        Writer w = new Writer(transfer);
+        Writer w = new Writer();
         if (entry instanceof SourceTypeEntry source) {
             // Identity prefix: always store the compact effective path so the
             // index can resolve resourceUri from a peek without reading the rest.
@@ -153,11 +135,7 @@ public final class TypeEntryCodec {
     }
 
     public static TypeEntry decode(byte[] blob) {
-        return decode(blob, false);
-    }
-
-    private static TypeEntry decode(byte[] blob, boolean transfer) {
-        Reader r = new Reader(requireBlob(blob), transfer);
+        Reader r = new Reader(requireBlob(blob));
         String sourceUri = r.readString();
         String resourcePath = r.readString();
         byte kind = r.readByte();
@@ -730,15 +708,6 @@ public final class TypeEntryCodec {
     /** Little-endian varint writer backed by a growable byte buffer. */
     private static final class Writer {
         private final ByteArrayOutputStream buf = new ByteArrayOutputStream(256);
-        private final boolean transfer;
-
-        Writer() {
-            this(false);
-        }
-
-        Writer(boolean transfer) {
-            this.transfer = transfer;
-        }
 
         void writeByte(byte b) {
             buf.write(b);
@@ -754,17 +723,7 @@ public final class TypeEntryCodec {
         }
 
         void writeString(String s) {
-            if (!transfer) {
-                writeUnsignedVarInt(StringTable.intern(s));
-                return;
-            }
-            if (s == null) {
-                writeUnsignedVarInt(0);
-                return;
-            }
-            byte[] utf = s.getBytes(StandardCharsets.UTF_8);
-            writeUnsignedVarInt(utf.length + 1); // 0 reserved for null
-            buf.writeBytes(utf);
+            writeUnsignedVarInt(StringTable.intern(s));
         }
 
         private void writeUnsignedVarInt(int value) {
@@ -790,16 +749,10 @@ public final class TypeEntryCodec {
 
     private static final class Reader {
         private final byte[] data;
-        private final boolean transfer;
         private int pos;
 
         Reader(byte[] data) {
-            this(data, false);
-        }
-
-        Reader(byte[] data, boolean transfer) {
             this.data = data;
-            this.transfer = transfer;
         }
 
         byte readByte() {
@@ -818,16 +771,7 @@ public final class TypeEntryCodec {
         }
 
         String readString() {
-            if (!transfer) {
-                return StringTable.get(readUnsignedVarInt());
-            }
-            int n = readUnsignedVarInt();
-            if (n == 0) return null;
-            int len = n - 1;
-            if (pos + len > data.length) throw new IllegalArgumentException("truncated string");
-            String s = new String(data, pos, len, StandardCharsets.UTF_8);
-            pos += len;
-            return s;
+            return StringTable.get(readUnsignedVarInt());
         }
 
         private int readUnsignedVarInt() {

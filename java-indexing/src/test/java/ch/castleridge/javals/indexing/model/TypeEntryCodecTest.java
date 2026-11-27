@@ -37,29 +37,6 @@ import ch.castleridge.javals.indexing.index.InMemoryIndex;
 class TypeEntryCodecTest {
 
     @Test
-    void transferRoundTripEmbedsStrings() {
-        ClassFileTypeEntry original = new ClassFileTypeEntry(
-                "com/example/Hello.class",
-                "jar:file:///lib.jar!/",
-                "com/example/Hello",
-                0x0021,
-                TypeRef.resolved("java/lang/Object"),
-                EmptyArrays.TYPE,
-                EmptyArrays.TYPE_PARAM,
-                EmptyArrays.FIELD,
-                EmptyArrays.METHOD,
-                EmptyArrays.STRING,
-                EmptyArrays.TYPE_REF,
-                EmptyArrays.RECORD_COMPONENT,
-                EmptyArrays.ANNOTATION_REF);
-        byte[] blob = TypeEntryCodec.encodeTransfer(original);
-        TypeEntry decoded = TypeEntryCodec.decodeTransfer(blob);
-        assertEquals(original.jvmOwnerName(), decoded.jvmOwnerName());
-        assertEquals(original.sourceUri(), decoded.sourceUri());
-        assertEquals(original.resourceUri(), decoded.resourceUri());
-    }
-
-    @Test
     void roundTripsSparseClassFileTypeEntry() {
         ClassFileTypeEntry original = new ClassFileTypeEntry(
                 "com/example/Hello.class",
