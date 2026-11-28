@@ -10,6 +10,7 @@
  */
 package ch.castleridge.javals.analysis;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -86,10 +87,16 @@ public interface AnalysisSession {
     List<CallHierarchyOutgoingCall> outgoingCalls(CallHierarchyItem item);
 
     /**
-     * Call sites in this unit targeting {@code key}, grouped by enclosing
-     * callable (incoming call hierarchy edges).
+     * Keys to match for incoming call hierarchy on {@code key}: the key itself
+     * plus methods it overrides when the method is declared in this unit.
      */
-    List<CallHierarchyIncomingCall> incomingCallsInUnit(SymbolKey key);
+    List<SymbolKey> callHierarchyMatchKeys(SymbolKey key);
+
+    /**
+     * Call sites in this unit targeting any of {@code keys}, grouped by
+     * enclosing callable (incoming call hierarchy edges).
+     */
+    List<CallHierarchyIncomingCall> incomingCallsInUnit(Collection<SymbolKey> keys);
 
     /**
      * True when the session has a usable attributed AST.

@@ -30,6 +30,7 @@ public final class EmptyArrays {
     public static final RecordComponentDecl[] RECORD_COMPONENT = new RecordComponentDecl[0];
     public static final Statement[] STATEMENT = new Statement[0];
     public static final SwitchArm[] SWITCH_ARM = new SwitchArm[0];
+    public static final SymbolKey[] SYMBOL_KEY = new SymbolKey[0];
     public static final TypeDecl[] TYPE_DECL = new TypeDecl[0];
     public static final TypeName[] TYPE_NAME = new TypeName[0];
     public static final TypeNode[] TYPE_NODE = new TypeNode[0];

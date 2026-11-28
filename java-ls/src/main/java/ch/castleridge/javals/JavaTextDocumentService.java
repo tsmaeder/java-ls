@@ -646,6 +646,14 @@ public class JavaTextDocumentService implements TextDocumentService {
         SymbolKey key = keyOpt.get();
 
         String queryUri = item.getUri() == null ? null : UriCoding.decode(item.getUri());
+        AnalysisSession definitionSession = sessionForUri(queryUri);
+        List<SymbolKey> matchKeys = definitionSession != null && definitionSession.isUsable()
+                ? definitionSession.callHierarchyMatchKeys(key)
+                : List.of(key);
+        if (matchKeys.isEmpty()) {
+            matchKeys = List.of(key);
+        }
+
         Optional<Index> indexOpt = indexService.index();
         ReferenceCandidateSearch.Result search = ReferenceCandidateSearch.find(
                 indexOpt.orElse(null),
@@ -661,7 +669,7 @@ public class JavaTextDocumentService implements TextDocumentService {
         for (String candidateUri : search.candidates()) {
             AnalysisSession session = sessionForUri(candidateUri);
             if (session == null || !session.isUsable()) continue;
-            for (CallHierarchyIncomingCall call : session.incomingCallsInUnit(key)) {
+            for (CallHierarchyIncomingCall call : session.incomingCallsInUnit(matchKeys)) {
                 if (call == null || call.getFrom() == null) continue;
                 String mergeKey = incomingMergeKey(call.getFrom());
                 MergedIncoming acc = merged.computeIfAbsent(mergeKey, k -> new MergedIncoming(call.getFrom()));

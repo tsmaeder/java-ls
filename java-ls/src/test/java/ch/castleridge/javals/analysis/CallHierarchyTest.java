@@ -56,6 +56,10 @@ class CallHierarchyTest {
     private String cUri;
     private String ctorUri;
     private String refUri;
+    private String implUri;
+    private String clientUri;
+    private String subUri;
+    private String baseClientUri;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -119,12 +123,57 @@ class CallHierarchyTest {
                     }
                 }
                 """);
+        writeAndIndex("demo/Iface.java", """
+                package demo;
+                public interface Iface {
+                    void m();
+                }
+                """);
+        writeAndIndex("demo/Impl.java", """
+                package demo;
+                public class Impl implements Iface {
+                    public void m() {}
+                }
+                """);
+        writeAndIndex("demo/Client.java", """
+                package demo;
+                public class Client {
+                    public void call(Iface i) {
+                        i.m();
+                    }
+                }
+                """);
+        writeAndIndex("demo/Base.java", """
+                package demo;
+                public class Base {
+                    public void m() {}
+                }
+                """);
+        writeAndIndex("demo/Sub.java", """
+                package demo;
+                public class Sub extends Base {
+                    @Override
+                    public void m() {}
+                }
+                """);
+        writeAndIndex("demo/BaseClient.java", """
+                package demo;
+                public class BaseClient {
+                    public void call(Base b) {
+                        b.m();
+                    }
+                }
+                """);
 
         aUri = workspace.resolve("demo/A.java").toUri().toString();
         bUri = workspace.resolve("demo/B.java").toUri().toString();
         cUri = workspace.resolve("demo/C.java").toUri().toString();
         ctorUri = workspace.resolve("demo/Ctor.java").toUri().toString();
         refUri = workspace.resolve("demo/Refs.java").toUri().toString();
+        implUri = workspace.resolve("demo/Impl.java").toUri().toString();
+        clientUri = workspace.resolve("demo/Client.java").toUri().toString();
+        subUri = workspace.resolve("demo/Sub.java").toUri().toString();
+        baseClientUri = workspace.resolve("demo/BaseClient.java").toUri().toString();
     }
 
     @ParameterizedTest
@@ -139,11 +188,12 @@ class CallHierarchyTest {
         assertEquals("demo.A", prepared.getDetail());
 
         SymbolKey key = CallHierarchySupport.keyFromItem(prepared).orElseThrow();
+        List<SymbolKey> matchKeys = aSession.callHierarchyMatchKeys(key);
 
         AnalysisSession bSession = analyze(backend, bUri, read("demo/B.java"));
         AnalysisSession cSession = analyze(backend, cUri, read("demo/C.java"));
-        List<CallHierarchyIncomingCall> fromB = bSession.incomingCallsInUnit(key);
-        List<CallHierarchyIncomingCall> fromC = cSession.incomingCallsInUnit(key);
+        List<CallHierarchyIncomingCall> fromB = bSession.incomingCallsInUnit(matchKeys);
+        List<CallHierarchyIncomingCall> fromC = cSession.incomingCallsInUnit(matchKeys);
         assertEquals(Set.of("caller"), callerNames(fromB));
         assertEquals(Set.of("other"), callerNames(fromC));
         assertFalse(fromB.get(0).getFromRanges().isEmpty());
@@ -165,17 +215,51 @@ class CallHierarchyTest {
         assertEquals("Ctor", ctor.getName());
 
         SymbolKey ctorKey = CallHierarchySupport.keyFromItem(ctor).orElseThrow();
-        List<CallHierarchyIncomingCall> incoming = ctorSession.incomingCallsInUnit(ctorKey);
+        List<CallHierarchyIncomingCall> incoming =
+                ctorSession.incomingCallsInUnit(ctorSession.callHierarchyMatchKeys(ctorKey));
         assertEquals(Set.of("make"), callerNames(incoming));
 
         AnalysisSession refSession = analyze(backend, refUri, read("demo/Refs.java"));
         CallHierarchyItem target = refSession.prepareCallHierarchy(positionOf("demo/Refs.java", "void target"))
                 .orElseThrow();
         SymbolKey targetKey = CallHierarchySupport.keyFromItem(target).orElseThrow();
-        List<CallHierarchyIncomingCall> refIncoming = refSession.incomingCallsInUnit(targetKey);
+        List<CallHierarchyIncomingCall> refIncoming =
+                refSession.incomingCallsInUnit(refSession.callHierarchyMatchKeys(targetKey));
         assertEquals(Set.of("use"), callerNames(refIncoming));
         assertTrue(refIncoming.get(0).getFromRanges().size() >= 2,
                 () -> "expected lambda + method-ref ranges, got " + refIncoming.get(0).getFromRanges().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"javac", "ecj"})
+    void incomingIncludesInterfaceMethodCallers(String backend) {
+        AnalysisSession implSession = analyze(backend, implUri, read("demo/Impl.java"));
+        CallHierarchyItem prepared = implSession.prepareCallHierarchy(positionOf("demo/Impl.java", "void m"))
+                .orElseThrow();
+        SymbolKey key = CallHierarchySupport.keyFromItem(prepared).orElseThrow();
+        List<SymbolKey> matchKeys = implSession.callHierarchyMatchKeys(key);
+        assertTrue(matchKeys.size() >= 2,
+                () -> "expected Impl key plus Iface override, got " + matchKeys.size() + ": " + matchKeys);
+
+        AnalysisSession clientSession = analyze(backend, clientUri, read("demo/Client.java"));
+        List<CallHierarchyIncomingCall> incoming = clientSession.incomingCallsInUnit(matchKeys);
+        assertEquals(Set.of("call"), callerNames(incoming));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"javac", "ecj"})
+    void incomingIncludesSuperclassMethodCallers(String backend) {
+        AnalysisSession subSession = analyze(backend, subUri, read("demo/Sub.java"));
+        CallHierarchyItem prepared = subSession.prepareCallHierarchy(positionOf("demo/Sub.java", "void m"))
+                .orElseThrow();
+        SymbolKey key = CallHierarchySupport.keyFromItem(prepared).orElseThrow();
+        List<SymbolKey> matchKeys = subSession.callHierarchyMatchKeys(key);
+        assertTrue(matchKeys.size() >= 2,
+                () -> "expected Sub key plus Base override, got " + matchKeys.size() + ": " + matchKeys);
+
+        AnalysisSession clientSession = analyze(backend, baseClientUri, read("demo/BaseClient.java"));
+        List<CallHierarchyIncomingCall> incoming = clientSession.incomingCallsInUnit(matchKeys);
+        assertEquals(Set.of("call"), callerNames(incoming));
     }
 
     @ParameterizedTest
@@ -212,6 +296,10 @@ class CallHierarchyTest {
                 : offset;
         if (needle.startsWith("class ")) {
             nameOffset = source.indexOf("A", offset);
+        }
+        // Prefer the method name inside "void m" / similar needles.
+        if (needle.equals("void m")) {
+            nameOffset = source.indexOf(" m", offset) + 1;
         }
         int line = 0;
         int lastBreak = -1;

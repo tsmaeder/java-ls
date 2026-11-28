@@ -6,6 +6,7 @@
  */
 package ch.castleridge.javals.analysis;
 
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -22,10 +23,13 @@ import org.eclipse.lsp4j.SymbolKind;
 import org.eclipse.lsp4j.TypeHierarchyItem;
 
 import ch.castleridge.javals.ast.AstVisitor;
+import ch.castleridge.javals.ast.CompactConstructorDecl;
 import ch.castleridge.javals.ast.CompilationUnit;
+import ch.castleridge.javals.ast.ConstructorDecl;
 import ch.castleridge.javals.ast.Declaration;
 import ch.castleridge.javals.ast.EmptyArrays;
 import ch.castleridge.javals.ast.Identifier;
+import ch.castleridge.javals.ast.MethodDecl;
 import ch.castleridge.javals.ast.MethodSymbol;
 import ch.castleridge.javals.ast.SourceFile;
 import ch.castleridge.javals.ast.SourceRange;
@@ -186,9 +190,56 @@ public final class AstAnalysisSession implements AnalysisSession {
     }
 
     @Override
-    public List<CallHierarchyIncomingCall> incomingCallsInUnit(SymbolKey key) {
-        if (!isUsable() || key == null || key.fileLocal()) return List.of();
-        return CallHierarchySupport.incomingInUnit(cu, key, this::definitionOfMethod);
+    public List<SymbolKey> callHierarchyMatchKeys(SymbolKey key) {
+        if (key == null || key.fileLocal()) return List.of();
+        if (!isUsable()) return List.of(key);
+        MethodSymbol method = findMethod(key);
+        if (method == null) return List.of(key);
+        List<SymbolKey> keys = CallHierarchySupport.matchKeys(method);
+        return keys.isEmpty() ? List.of(key) : keys;
+    }
+
+    @Override
+    public List<CallHierarchyIncomingCall> incomingCallsInUnit(Collection<SymbolKey> keys) {
+        if (!isUsable() || keys == null || keys.isEmpty()) return List.of();
+        return CallHierarchySupport.incomingInUnit(cu, keys, this::definitionOfMethod);
+    }
+
+    private MethodSymbol findMethod(SymbolKey key) {
+        MethodSymbol[] found = new MethodSymbol[1];
+        cu.accept(new AstVisitor() {
+            @Override
+            public void visitMethodDecl(MethodDecl n) {
+                if (found[0] == null && methodMatches(key, n.symbol())) {
+                    found[0] = n.symbol();
+                    return;
+                }
+                super.visitMethodDecl(n);
+            }
+
+            @Override
+            public void visitConstructorDecl(ConstructorDecl n) {
+                if (found[0] == null && methodMatches(key, n.symbol())) {
+                    found[0] = n.symbol();
+                    return;
+                }
+                super.visitConstructorDecl(n);
+            }
+
+            @Override
+            public void visitCompactConstructorDecl(CompactConstructorDecl n) {
+                if (found[0] == null && methodMatches(key, n.symbol())) {
+                    found[0] = n.symbol();
+                    return;
+                }
+                super.visitCompactConstructorDecl(n);
+            }
+        });
+        return found[0];
+    }
+
+    private static boolean methodMatches(SymbolKey key, MethodSymbol method) {
+        return method != null && method.key() != null && key.matches(method.key());
     }
 
     private Optional<Location> definitionOfMethod(MethodSymbol method) {

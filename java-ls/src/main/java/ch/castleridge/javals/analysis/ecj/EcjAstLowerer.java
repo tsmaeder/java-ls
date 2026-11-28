@@ -10,6 +10,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -93,7 +95,9 @@ import org.eclipse.jdt.internal.compiler.lookup.Binding;
 import org.eclipse.jdt.internal.compiler.lookup.ExtraCompilerModifiers;
 import org.eclipse.jdt.internal.compiler.lookup.FieldBinding;
 import org.eclipse.jdt.internal.compiler.lookup.LocalVariableBinding;
+import org.eclipse.jdt.internal.compiler.lookup.LookupEnvironment;
 import org.eclipse.jdt.internal.compiler.lookup.MethodBinding;
+import org.eclipse.jdt.internal.compiler.lookup.MethodVerifier;
 import org.eclipse.jdt.internal.compiler.lookup.PackageBinding;
 import org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding;
 import org.eclipse.jdt.internal.compiler.lookup.TypeBinding;
@@ -369,7 +373,8 @@ final class EcjAstLowerer {
             params[i] = indexJType(parameters[i].type());
         }
         return new MethodSymbol(name, indexJType(first.returnType()), params, owner,
-                SymbolKey.methodName(originUri, ownerBinary, name), false, false);
+                SymbolKey.methodName(originUri, ownerBinary, name), false, false,
+                EmptyArrays.SYMBOL_KEY);
     }
 
     private static JType indexJType(Type type) {
@@ -1245,10 +1250,68 @@ final class EcjAstLowerer {
             }
         }
         MethodSymbol symbol = new MethodSymbol(new String(binding.selector), jtype(binding.returnType),
-                params, resolvedOwner, astKey(binding), binding.isConstructor(), binding.isSynthetic());
+                params, resolvedOwner, astKey(binding), binding.isConstructor(), binding.isSynthetic(),
+                overriddenKeys(binding));
         interned.put(binding, symbol);
         if (resolvedOwner != null) resolvedOwner.addMember(symbol);
         return symbol;
+    }
+
+    /**
+     * Keys of methods {@code binding} overrides (superclass and interface
+     * methods), for call-hierarchy matching.
+     */
+    private SymbolKey[] overriddenKeys(MethodBinding binding) {
+        if (binding == null || binding.isConstructor() || binding.isStatic()) {
+            return EmptyArrays.SYMBOL_KEY;
+        }
+        ReferenceBinding declaring = binding.declaringClass;
+        if (declaring == null) return EmptyArrays.SYMBOL_KEY;
+        PackageBinding pkg = declaring.getPackage();
+        if (pkg == null || pkg.environment == null) return EmptyArrays.SYMBOL_KEY;
+        LookupEnvironment env = pkg.environment;
+
+        Set<String> seen = new LinkedHashSet<>();
+        List<SymbolKey> out = new ArrayList<>();
+        Set<ReferenceBinding> visited = new HashSet<>();
+        collectOverridden(binding, declaring.superclass(), env, visited, seen, out);
+        ReferenceBinding[] interfaces = declaring.superInterfaces();
+        if (interfaces != null) {
+            for (ReferenceBinding iface : interfaces) {
+                collectOverridden(binding, iface, env, visited, seen, out);
+            }
+        }
+        return out.isEmpty() ? EmptyArrays.SYMBOL_KEY : out.toArray(SymbolKey[]::new);
+    }
+
+    private void collectOverridden(MethodBinding method,
+                                   ReferenceBinding type,
+                                   LookupEnvironment env,
+                                   Set<ReferenceBinding> visited,
+                                   Set<String> seen,
+                                   List<SymbolKey> out) {
+        if (type == null || !type.isValidBinding() || !visited.add(type)) return;
+        MethodBinding[] candidates = type.getMethods(method.selector);
+        if (candidates != null) {
+            for (MethodBinding candidate : candidates) {
+                if (candidate == null || !candidate.isValidBinding()) continue;
+                if (!MethodVerifier.doesMethodOverride(method, candidate, env)) continue;
+                MethodBinding original = candidate.original();
+                SymbolKey key = astKey(original != null ? original : candidate);
+                if (key == null || key.fileLocal() || key.matchKey() == null) continue;
+                if (!key.matchKey().startsWith("M:")) continue;
+                if (seen.add(key.matchKey())) {
+                    out.add(key);
+                }
+            }
+        }
+        collectOverridden(method, type.superclass(), env, visited, seen, out);
+        ReferenceBinding[] interfaces = type.superInterfaces();
+        if (interfaces != null) {
+            for (ReferenceBinding iface : interfaces) {
+                collectOverridden(method, iface, env, visited, seen, out);
+            }
+        }
     }
 
     private FieldSymbol fieldSymbol(FieldBinding binding, TypeSymbol owner) {

@@ -16,6 +16,7 @@ public final class MethodSymbol implements Symbol {
     private final SymbolKey key;
     private final boolean constructor;
     private final boolean synthetic;
+    private final SymbolKey[] overriddenKeys;
 
     public MethodSymbol(String name,
                         JType returnType,
@@ -23,7 +24,8 @@ public final class MethodSymbol implements Symbol {
                         TypeSymbol owner,
                         SymbolKey key,
                         boolean constructor,
-                        boolean synthetic) {
+                        boolean synthetic,
+                        SymbolKey[] overriddenKeys) {
         this.name = name == null ? "" : name;
         this.returnType = returnType == null ? JType.ERROR : returnType;
         this.parameterTypes = EmptyArrays.orEmpty(parameterTypes, EmptyArrays.JTYPE);
@@ -31,6 +33,7 @@ public final class MethodSymbol implements Symbol {
         this.key = key;
         this.constructor = constructor;
         this.synthetic = synthetic;
+        this.overriddenKeys = EmptyArrays.orEmpty(overriddenKeys, EmptyArrays.SYMBOL_KEY);
     }
 
     @Override
@@ -67,5 +70,13 @@ public final class MethodSymbol implements Symbol {
     @Override
     public boolean synthetic() {
         return synthetic;
+    }
+
+    /**
+     * Cross-file keys of methods this method overrides (superclass and
+     * interface methods), empty when none or not computed.
+     */
+    public SymbolKey[] overriddenKeys() {
+        return overriddenKeys;
     }
 }

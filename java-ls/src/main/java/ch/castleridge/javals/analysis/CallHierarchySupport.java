@@ -7,11 +7,14 @@
 package ch.castleridge.javals.analysis;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
@@ -102,14 +105,42 @@ public final class CallHierarchySupport {
     }
 
     /**
-     * Call sites in {@code cu} targeting {@code key}, grouped by enclosing
-     * method/constructor.
+     * Query key plus any methods it overrides (from {@link MethodSymbol}).
+     */
+    public static List<SymbolKey> matchKeys(MethodSymbol method) {
+        if (method == null || method.key() == null || method.key().fileLocal()) {
+            return List.of();
+        }
+        SymbolKey[] overridden = method.overriddenKeys();
+        if (overridden.length == 0) {
+            return List.of(method.key());
+        }
+        Set<SymbolKey> keys = new LinkedHashSet<>();
+        keys.add(method.key());
+        for (SymbolKey overriddenKey : overridden) {
+            if (overriddenKey != null && !overriddenKey.fileLocal()) {
+                keys.add(overriddenKey);
+            }
+        }
+        return List.copyOf(keys);
+    }
+
+    /**
+     * Call sites in {@code cu} targeting any of {@code keys}, grouped by
+     * enclosing method/constructor.
      */
     public static List<CallHierarchyIncomingCall> incomingInUnit(
             CompilationUnit cu,
-            SymbolKey key,
+            Collection<SymbolKey> keys,
             Function<MethodSymbol, Optional<Location>> definitionOf) {
-        if (cu == null || key == null || key.fileLocal()) return List.of();
+        if (cu == null || keys == null || keys.isEmpty()) return List.of();
+        List<SymbolKey> matchKeys = new ArrayList<>();
+        for (SymbolKey key : keys) {
+            if (key != null && !key.fileLocal()) {
+                matchKeys.add(key);
+            }
+        }
+        if (matchKeys.isEmpty()) return List.of();
         Objects.requireNonNull(definitionOf, "definitionOf");
         SourceFile.Cursor cursor = cu.source().cursor();
         Map<String, IncomingAccumulator> byCaller = new LinkedHashMap<>();
@@ -118,7 +149,7 @@ public final class CallHierarchySupport {
             @Override
             public void visitCallExpr(CallExpr n) {
                 MethodSymbol callee = methodSymbol(n.name());
-                if (matches(key, callee)) {
+                if (matchesAny(matchKeys, callee)) {
                     recordIncoming(n, rangeOf(n.name(), n.range()), callee);
                 }
                 super.visitCallExpr(n);
@@ -127,7 +158,7 @@ public final class CallHierarchySupport {
             @Override
             public void visitNewExpr(NewExpr n) {
                 MethodSymbol ctor = n.constructor();
-                if (matches(key, ctor)) {
+                if (matchesAny(matchKeys, ctor)) {
                     SourceRange range = n.typeNode() != null && n.typeNode().range().isPresent()
                             ? n.typeNode().range()
                             : n.range();
@@ -139,7 +170,7 @@ public final class CallHierarchySupport {
             @Override
             public void visitConstructorCallStmt(ConstructorCallStmt n) {
                 MethodSymbol ctor = n.symbol();
-                if (matches(key, ctor)) {
+                if (matchesAny(matchKeys, ctor)) {
                     recordIncoming(n, n.range(), ctor);
                 }
                 super.visitConstructorCallStmt(n);
@@ -148,7 +179,7 @@ public final class CallHierarchySupport {
             @Override
             public void visitMemberRefExpr(MemberRefExpr n) {
                 MethodSymbol callee = methodSymbol(n.name());
-                if (matches(key, callee)) {
+                if (matchesAny(matchKeys, callee)) {
                     recordIncoming(n, rangeOf(n.name(), n.range()), callee);
                 }
                 super.visitMemberRefExpr(n);
@@ -333,6 +364,14 @@ public final class CallHierarchySupport {
 
     private static boolean matches(SymbolKey key, MethodSymbol method) {
         return method != null && method.key() != null && key.matches(method.key());
+    }
+
+    private static boolean matchesAny(Collection<SymbolKey> keys, MethodSymbol method) {
+        if (method == null || method.key() == null) return false;
+        for (SymbolKey key : keys) {
+            if (key.matches(method.key())) return true;
+        }
+        return false;
     }
 
     private static MethodSymbol methodSymbol(Identifier name) {

@@ -8,9 +8,11 @@ package ch.castleridge.javals.analysis.javac;
 
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
@@ -359,7 +361,7 @@ final class JavacAstLowerer {
         if (origin.isEmpty() || owner == null || full.key().fileLocal()) return full;
         SymbolKey nameKey = SymbolKey.methodName(origin.get(), owner.jvmBinaryName(), full.name());
         return new MethodSymbol(full.name(), full.returnType(), full.parameterTypes(),
-                owner, nameKey, full.constructor(), full.synthetic());
+                owner, nameKey, full.constructor(), full.synthetic(), EmptyArrays.SYMBOL_KEY);
     }
 
     private TypeDecl lowerType(ClassTree tree) {
@@ -1327,10 +1329,71 @@ final class JavacAstLowerer {
         boolean synthetic = executable instanceof com.sun.tools.javac.code.Symbol.MethodSymbol ms
                 && (ms.flags() & Flags.SYNTHETIC) != 0;
         MethodSymbol symbol = new MethodSymbol(name, jtype(executable.getReturnType()), params,
-                resolvedOwner, astKey(executable), constructor, synthetic);
+                resolvedOwner, astKey(executable), constructor, synthetic,
+                overriddenKeys(executable, constructor));
         interned.put(executable, symbol);
         if (resolvedOwner != null) resolvedOwner.addMember(symbol);
         return symbol;
+    }
+
+    /**
+     * Keys of methods {@code executable} overrides in its owner type
+     * (superclass and interface methods), for call-hierarchy matching.
+     *
+     * <p>Walks supers with {@link TypeElement#getEnclosedElements()} rather
+     * than {@link Elements#getAllMembers}, which omits methods already
+     * overridden by a member of the queried type.
+     */
+    private SymbolKey[] overriddenKeys(ExecutableElement executable, boolean constructor) {
+        if (constructor || elements == null || types == null) return EmptyArrays.SYMBOL_KEY;
+        if (executable.getModifiers().contains(Modifier.STATIC)) return EmptyArrays.SYMBOL_KEY;
+        TypeElement owner = null;
+        Element enclosing = executable.getEnclosingElement();
+        while (enclosing != null) {
+            if (enclosing instanceof TypeElement type) {
+                owner = type;
+                break;
+            }
+            enclosing = enclosing.getEnclosingElement();
+        }
+        if (owner == null) return EmptyArrays.SYMBOL_KEY;
+
+        Set<String> seen = new LinkedHashSet<>();
+        List<SymbolKey> out = new ArrayList<>();
+        Set<TypeElement> visited = new LinkedHashSet<>();
+        collectOverridden(executable, owner, owner.getSuperclass(), visited, seen, out);
+        for (TypeMirror iface : owner.getInterfaces()) {
+            collectOverridden(executable, owner, iface, visited, seen, out);
+        }
+        return out.isEmpty() ? EmptyArrays.SYMBOL_KEY : out.toArray(SymbolKey[]::new);
+    }
+
+    private void collectOverridden(ExecutableElement method,
+                                   TypeElement view,
+                                   TypeMirror superType,
+                                   Set<TypeElement> visited,
+                                   Set<String> seen,
+                                   List<SymbolKey> out) {
+        if (superType == null || superType.getKind() == TypeKind.NONE) return;
+        Element element = types.asElement(superType);
+        if (!(element instanceof TypeElement type) || !visited.add(type)) return;
+
+        for (Element member : type.getEnclosedElements()) {
+            if (!(member instanceof ExecutableElement other)) continue;
+            if (other.getKind() != ElementKind.METHOD) continue;
+            if (!elements.overrides(method, other, view)) continue;
+            SymbolKey key = astKey(other);
+            if (key == null || key.fileLocal() || key.matchKey() == null) continue;
+            if (!key.matchKey().startsWith("M:")) continue;
+            if (seen.add(key.matchKey())) {
+                out.add(key);
+            }
+        }
+
+        collectOverridden(method, view, type.getSuperclass(), visited, seen, out);
+        for (TypeMirror iface : type.getInterfaces()) {
+            collectOverridden(method, view, iface, visited, seen, out);
+        }
     }
 
     private FieldSymbol fieldSymbol(Element element, TypeSymbol owner) {
