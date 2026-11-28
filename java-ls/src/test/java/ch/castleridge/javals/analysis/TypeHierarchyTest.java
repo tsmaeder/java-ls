@@ -19,11 +19,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.TypeHierarchyItem;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -150,11 +152,140 @@ class TypeHierarchyTest {
         assertTrue(session.prepareTypeHierarchy(new Position(2, 11)).isEmpty());
     }
 
+    /**
+     * Reverse dependents (app module) must show as subtypes of a type defined
+     * in lib even when the lib session classpath does not contain app.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"javac", "ecj"})
+    void subtypesIncludeReverseDependents(String backend) throws Exception {
+        Path jdk = Path.of(System.getProperty("java.home"));
+        Path srcZip = jdk.resolve("lib/src.zip");
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.isRegularFile(srcZip), "JDK src.zip not present");
+
+        InMemoryIndex multiIndex = new InMemoryIndex();
+        JrtInput jrt = new JrtInput(jdk);
+        assertTrue(new Scanner().scanAll(List.of(jrt), multiIndex).isEmpty());
+
+        String libUri = ensureTrailingSlash(workspace.resolve("lib").toUri().toString());
+        String appUri = ensureTrailingSlash(workspace.resolve("app").toUri().toString());
+        Map<String, String> attached = Map.of(jrt.sourceUri(), srcZip.toUri().toString());
+
+        writeAndIndexAt(multiIndex, "lib", "api/Node.java", """
+                package api;
+                public interface Node {}
+                """, libUri);
+        writeAndIndexAt(multiIndex, "app", "app/TestingNode.java", """
+                package app;
+                import api.Node;
+                public class TestingNode implements Node {}
+                """, appUri);
+
+        ClasspathOrder libCp = new ClasspathOrder(List.of(
+                UriClasspathEntry.of(libUri),
+                UriClasspathEntry.of(jrt.sourceUri())), false);
+        ClasspathOrder appCp = new ClasspathOrder(List.of(
+                UriClasspathEntry.of(appUri),
+                UriClasspathEntry.of(libUri),
+                UriClasspathEntry.of(jrt.sourceUri())), false);
+        Function<String, ClasspathOrder> classPathFor = uri -> {
+            if (uri != null && uri.startsWith(appUri)) return appCp;
+            if (uri != null && uri.startsWith(libUri)) return libCp;
+            return ClasspathOrder.UNRESTRICTED;
+        };
+
+        String nodeUri = workspace.resolve("lib/api/Node.java").toUri().toString();
+        String nodeSource = Files.readString(workspace.resolve("lib/api/Node.java"), StandardCharsets.UTF_8);
+        AnalysisSession session = analyze(backend, nodeUri, nodeSource, multiIndex, libCp, attached);
+        assertTrue(session.isUsable());
+
+        TypeHierarchyItem node = session.prepareTypeHierarchy(new Position(1, 17)).orElseThrow();
+        assertEquals("Node", node.getName());
+
+        // Parent classpath alone cannot see reverse dependents.
+        assertEquals(Set.of(), names(session.typeHierarchySubtypes(node)));
+
+        // Per-URI classpath lookup finds TestingNode in the downstream module.
+        assertEquals(Set.of("TestingNode"), names(session.typeHierarchySubtypes(node, classPathFor)));
+    }
+
+    @Test
+    void subtypesExcludeShadowedSameNamedSuper() throws Exception {
+        Path jdk = Path.of(System.getProperty("java.home"));
+        Path srcZip = jdk.resolve("lib/src.zip");
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.isRegularFile(srcZip), "JDK src.zip not present");
+
+        InMemoryIndex multiIndex = new InMemoryIndex();
+        JrtInput jrt = new JrtInput(jdk);
+        assertTrue(new Scanner().scanAll(List.of(jrt), multiIndex).isEmpty());
+
+        String libUri = ensureTrailingSlash(workspace.resolve("lib").toUri().toString());
+        String otherUri = ensureTrailingSlash(workspace.resolve("other").toUri().toString());
+        String appUri = ensureTrailingSlash(workspace.resolve("app").toUri().toString());
+        Map<String, String> attached = Map.of(jrt.sourceUri(), srcZip.toUri().toString());
+
+        writeAndIndexAt(multiIndex, "lib", "api/Node.java", """
+                package api;
+                public interface Node {}
+                """, libUri);
+        // Same FQN, different module — what the app depends on.
+        writeAndIndexAt(multiIndex, "other", "api/Node.java", """
+                package api;
+                public interface Node {}
+                """, otherUri);
+        writeAndIndexAt(multiIndex, "app", "app/TestingNode.java", """
+                package app;
+                import api.Node;
+                public class TestingNode implements Node {}
+                """, appUri);
+
+        ClasspathOrder libCp = new ClasspathOrder(List.of(
+                UriClasspathEntry.of(libUri),
+                UriClasspathEntry.of(jrt.sourceUri())), false);
+        ClasspathOrder appCp = new ClasspathOrder(List.of(
+                UriClasspathEntry.of(appUri),
+                UriClasspathEntry.of(otherUri),
+                UriClasspathEntry.of(jrt.sourceUri())), false);
+        Function<String, ClasspathOrder> classPathFor = uri -> {
+            if (uri != null && uri.startsWith(appUri)) return appCp;
+            if (uri != null && uri.startsWith(libUri)) return libCp;
+            if (uri != null && uri.startsWith(otherUri)) {
+                return new ClasspathOrder(List.of(
+                        UriClasspathEntry.of(otherUri),
+                        UriClasspathEntry.of(jrt.sourceUri())), false);
+            }
+            return ClasspathOrder.UNRESTRICTED;
+        };
+
+        String nodeUri = workspace.resolve("lib/api/Node.java").toUri().toString();
+        String nodeSource = Files.readString(workspace.resolve("lib/api/Node.java"), StandardCharsets.UTF_8);
+        AnalysisSession session = analyze("javac", nodeUri, nodeSource, multiIndex, libCp, attached);
+        assertTrue(session.isUsable());
+
+        TypeHierarchyItem node = session.prepareTypeHierarchy(new Position(1, 17)).orElseThrow();
+        // App sees other/api.Node, not lib/api.Node — must not appear under lib's Node.
+        assertEquals(Set.of(), names(session.typeHierarchySubtypes(node, classPathFor)));
+    }
+
     private void writeAndIndex(String relativePath, String source) throws Exception {
         Path file = workspace.resolve(relativePath);
         Files.createDirectories(file.getParent());
         Files.writeString(file, source, StandardCharsets.UTF_8);
         JavacSourceIndexer.index(relativePath, workspaceUri, source, index);
+    }
+
+    private void writeAndIndexAt(
+            InMemoryIndex targetIndex,
+            String rootDir,
+            String relativePath,
+            String source,
+            String sourceUri) throws Exception {
+        Path file = workspace.resolve(rootDir).resolve(relativePath);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, source, StandardCharsets.UTF_8);
+        JavacSourceIndexer.index(relativePath, sourceUri, source, targetIndex);
     }
 
     private String read(String relativePath) {
@@ -181,10 +312,24 @@ class TypeHierarchyTest {
     }
 
     private AnalysisSession analyze(String backend, String uri, String source) {
+        return analyze(backend, uri, source, index, classpath, attachedSources);
+    }
+
+    private AnalysisSession analyze(
+            String backend,
+            String uri,
+            String source,
+            InMemoryIndex analyzeIndex,
+            ClasspathOrder analyzeClasspath,
+            Map<String, String> attached) {
         WorkspaceCompiler compiler = "ecj".equals(backend)
-                ? new EcjWorkspaceCompiler(new AstDeclarationLocator(EcjDietSources::lower), attachedSources)
-                : new JavacWorkspaceCompiler(new AstDeclarationLocator(JavacDietSources::lower), attachedSources);
-        return compiler.analyze(uri, source, index, classpath);
+                ? new EcjWorkspaceCompiler(new AstDeclarationLocator(EcjDietSources::lower), attached)
+                : new JavacWorkspaceCompiler(new AstDeclarationLocator(JavacDietSources::lower), attached);
+        return compiler.analyze(uri, source, analyzeIndex, analyzeClasspath);
+    }
+
+    private static String ensureTrailingSlash(String uri) {
+        return uri.endsWith("/") ? uri : uri + "/";
     }
 
     private static Set<String> names(List<TypeHierarchyItem> items) {

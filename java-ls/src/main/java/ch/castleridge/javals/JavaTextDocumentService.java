@@ -600,7 +600,7 @@ public class JavaTextDocumentService implements TextDocumentService {
         if (item == null) return List.of();
         AnalysisSession session = sessionForHierarchyItem(item);
         if (session == null) return List.of();
-        return session.typeHierarchySubtypes(item);
+        return session.typeHierarchySubtypes(item, mbtService::classPathFor);
     }
 
     @Override

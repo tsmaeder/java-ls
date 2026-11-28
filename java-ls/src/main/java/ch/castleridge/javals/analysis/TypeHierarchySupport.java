@@ -14,10 +14,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Range;
 import org.eclipse.lsp4j.SymbolKind;
@@ -40,9 +40,9 @@ import ch.castleridge.javals.indexing.model.TypeRef;
 /**
  * Index-backed type hierarchy: direct supertypes from {@link TypeEntry#superRef()}
  * / {@link TypeEntry#interfaceRefs()}, and direct subtypes by probing identifier
- * bloom filters then decoding only candidate resources under the active classpath.
- * Locations come from a backend-supplied locator so both javac and ECJ reuse the
- * same inheritance walk.
+ * bloom filters then checking each candidate's extends/implements edge against
+ * that candidate's compile classpath. Locations come from a backend-supplied
+ * locator so both javac and ECJ reuse the same inheritance walk.
  */
 public final class TypeHierarchySupport {
 
@@ -113,22 +113,48 @@ public final class TypeHierarchySupport {
         return out;
     }
 
+    /**
+     * Direct subtypes using {@code classpath} for every candidate (single-target
+     * sessions / unit tests). Prefer
+     * {@link #directSubtypes(TypeHierarchyItem, Index, ClasspathOrder, TypeLocator, Function)}
+     * when reverse dependents may live on other classpaths.
+     */
     public static List<TypeHierarchyItem> directSubtypes(
             TypeHierarchyItem item,
             Index index,
             ClasspathOrder classpath,
             TypeLocator locator) {
+        ClasspathOrder order = classpath == null ? ClasspathOrder.UNRESTRICTED : classpath;
+        return directSubtypes(item, index, order, locator, uri -> order);
+    }
+
+    /**
+     * Direct subtypes of {@code item}. The hierarchy target is resolved with
+     * {@code classpath}; each candidate's inheritance edge is resolved with
+     * {@code classPathFor.apply(candidate.sourceUri())} so reverse dependents
+     * (downstream modules, test sources) are included when they actually see
+     * this target.
+     */
+    public static List<TypeHierarchyItem> directSubtypes(
+            TypeHierarchyItem item,
+            Index index,
+            ClasspathOrder classpath,
+            TypeLocator locator,
+            Function<String, ClasspathOrder> classPathFor) {
         TypeEntry target = entryFor(item, index, classpath);
         if (target == null) return List.of();
         String targetJvm = target.jvmOwnerName();
         List<TypeHierarchyItem> out = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+        Function<String, ClasspathOrder> lookup = classPathFor == null
+                ? uri -> classpath == null ? ClasspathOrder.UNRESTRICTED : classpath
+                : classPathFor;
 
         // Sealed permits are authoritative direct subtypes when present.
         for (TypeRef permitted : target.permittedSubclasses()) {
             String jvm = resolveRef(permitted, target, index, classpath);
             if (jvm == null || !seen.add(jvm)) continue;
-            TypeEntry subtype = classpath.pick(index.getAll(jvm), TypeEntry::sourceUri);
+            TypeEntry subtype = pickOnOwnClasspath(jvm, index, lookup, classpath);
             if (subtype == null) continue;
             itemFor(subtype, locator).ifPresent(out::add);
         }
@@ -140,14 +166,22 @@ public final class TypeHierarchySupport {
         }
         if (candidates.isEmpty()) return out;
 
-        for (TypeEntry candidate : winners(index.all((sourceUri, resourcePath) ->
-                candidates.contains(new ResourceIdentity(sourceUri, resourcePath))),
-                index, classpath)) {
+        Collection<TypeEntry> probed = index.all((sourceUri, resourcePath) ->
+                candidates.contains(new ResourceIdentity(sourceUri, resourcePath)));
+        for (TypeEntry candidate : probed) {
             if (Objects.equals(candidate.jvmOwnerName(), targetJvm)) continue;
             if (seen.contains(candidate.jvmOwnerName())) continue;
-            if (!directSuperJvmNames(candidate, index, classpath).contains(targetJvm)) continue;
-            if (!seen.add(candidate.jvmOwnerName())) continue;
-            itemFor(candidate, locator).ifPresent(out::add);
+
+            ClasspathOrder candidateCp = classpathFor(lookup, candidate.sourceUri(), classpath);
+            TypeEntry winner = candidateCp.pick(
+                    index.getAll(candidate.jvmOwnerName()), TypeEntry::sourceUri);
+            if (!sameTypeIdentity(winner, candidate)) continue;
+            if (!directSuperJvmNames(winner, index, candidateCp).contains(targetJvm)) continue;
+
+            TypeEntry visibleParent = candidateCp.pick(index.getAll(targetJvm), TypeEntry::sourceUri);
+            if (!sameTypeIdentity(visibleParent, target)) continue;
+            if (!seen.add(winner.jvmOwnerName())) continue;
+            itemFor(winner, locator).ifPresent(out::add);
         }
         return out;
     }
@@ -357,21 +391,41 @@ public final class TypeHierarchySupport {
     private record ResourceIdentity(String sourceUri, String resourcePath) {}
 
     /**
-     * Classpath-visible type winners among {@code entries}, deduplicated by JVM
-     * name (first pick wins so nested duplicates are not revisited).
+     * Prefer a {@link TypeEntry} for {@code jvm} that wins on its own compile
+     * classpath (so sealed permits in reverse dependents are found).
      */
-    private static List<TypeEntry> winners(
-            Collection<TypeEntry> entries, Index index, ClasspathOrder classpath) {
-        ClasspathOrder order = classpath == null ? ClasspathOrder.UNRESTRICTED : classpath;
-        Map<String, TypeEntry> byJvm = new java.util.LinkedHashMap<>();
-        for (TypeEntry entry : entries) {
-            byJvm.computeIfAbsent(entry.jvmOwnerName(),
-                    jvm -> order.pick(index.getAll(jvm), TypeEntry::sourceUri));
+    private static TypeEntry pickOnOwnClasspath(
+            String jvm,
+            Index index,
+            Function<String, ClasspathOrder> classPathFor,
+            ClasspathOrder fallback) {
+        List<TypeEntry> all = index.getAll(jvm);
+        if (all.isEmpty()) return null;
+        for (TypeEntry entry : all) {
+            ClasspathOrder cp = classpathFor(classPathFor, entry.sourceUri(), fallback);
+            TypeEntry winner = cp.pick(all, TypeEntry::sourceUri);
+            if (sameTypeIdentity(winner, entry)) {
+                return winner;
+            }
         }
-        List<TypeEntry> out = new ArrayList<>(byJvm.size());
-        for (TypeEntry entry : byJvm.values()) {
-            if (entry != null) out.add(entry);
+        return null;
+    }
+
+    private static ClasspathOrder classpathFor(
+            Function<String, ClasspathOrder> classPathFor,
+            String sourceUri,
+            ClasspathOrder fallback) {
+        ClasspathOrder resolved = classPathFor == null ? null : classPathFor.apply(sourceUri);
+        if (resolved != null) return resolved;
+        return fallback == null ? ClasspathOrder.UNRESTRICTED : fallback;
+    }
+
+    private static boolean sameTypeIdentity(TypeEntry a, TypeEntry b) {
+        if (a == null || b == null) return false;
+        if (!Objects.equals(a.jvmOwnerName(), b.jvmOwnerName())) return false;
+        if (a.resourceUri() != null || b.resourceUri() != null) {
+            return Objects.equals(a.resourceUri(), b.resourceUri());
         }
-        return out;
+        return Objects.equals(a.sourceUri(), b.sourceUri());
     }
 }

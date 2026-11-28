@@ -13,6 +13,7 @@ package ch.castleridge.javals.analysis;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
@@ -71,10 +72,21 @@ public interface AnalysisSession {
     List<TypeHierarchyItem> typeHierarchySupertypes(TypeHierarchyItem item);
 
     /**
-     * Direct subtypes of {@code item} visible on this session's classpath,
-     * discovered by scanning the index (and sealed {@code permits}).
+     * Direct subtypes of {@code item} discovered by scanning the workspace
+     * index (and sealed {@code permits}), resolving each candidate's
+     * extends/implements edge against this session's classpath.
      */
     List<TypeHierarchyItem> typeHierarchySubtypes(TypeHierarchyItem item);
+
+    /**
+     * Direct subtypes of {@code item} discovered by scanning the workspace
+     * index (and sealed {@code permits}). Each candidate's inheritance edge
+     * is resolved with {@code classPathFor.apply(candidateSourceUri)} so
+     * reverse dependents on other compile classpaths are included when they
+     * actually see this target.
+     */
+    List<TypeHierarchyItem> typeHierarchySubtypes(
+            TypeHierarchyItem item, Function<String, ClasspathOrder> classPathFor);
 
     /**
      * Root call hierarchy item for the method/constructor at {@code position}.

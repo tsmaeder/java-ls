@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.eclipse.lsp4j.CallHierarchyIncomingCall;
 import org.eclipse.lsp4j.CallHierarchyItem;
@@ -166,8 +167,15 @@ public final class AstAnalysisSession implements AnalysisSession {
 
     @Override
     public List<TypeHierarchyItem> typeHierarchySubtypes(TypeHierarchyItem item) {
+        return typeHierarchySubtypes(item, uri -> classpath);
+    }
+
+    @Override
+    public List<TypeHierarchyItem> typeHierarchySubtypes(
+            TypeHierarchyItem item, Function<String, ClasspathOrder> classPathFor) {
         if (index == null) return List.of();
-        return TypeHierarchySupport.directSubtypes(item, index, classpath, this::locateTypeEntry);
+        return TypeHierarchySupport.directSubtypes(
+                item, index, classpath, this::locateTypeEntry, classPathFor);
     }
 
     @Override
