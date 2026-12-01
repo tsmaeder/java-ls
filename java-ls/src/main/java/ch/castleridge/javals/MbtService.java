@@ -31,6 +31,7 @@ import ch.castleridge.javals.analysis.FileUris;
 import ch.castleridge.javals.classpath.ClasspathEntry;
 import ch.castleridge.javals.classpath.ClasspathOrder;
 import ch.castleridge.javals.classpath.UriClasspathEntry;
+import ch.castleridge.javals.indexing.cache.CacheKey;
 import ch.castleridge.javals.indexing.mbt.MbtDependencyModuleInfo;
 import ch.castleridge.javals.indexing.mbt.MbtInfo;
 import ch.castleridge.javals.indexing.mbt.MbtJson;
@@ -72,10 +73,12 @@ public final class MbtService {
             MbtInfo info = MbtJson.read(mbt);
             Map<String, String> sourceJarByBinaryJar = new HashMap<>();
             Map<String, InputSource> sources = new LinkedHashMap<>();
+            Map<String, CacheKey> cacheKeysBySourceUri = new LinkedHashMap<>();
             ScanCollector collector = new ScanCollector();
             Map<String, Target> targets = new TreeMap<>();
 
-            extractInfo(info, workspacePath, sourceJarByBinaryJar, sources, collector, targets);
+            extractInfo(info, workspacePath, sourceJarByBinaryJar, sources, cacheKeysBySourceUri,
+                    collector, targets);
 
             if (sources.isEmpty()) {
                 log(MessageType.Warning, "mbt.json contained no input sources: " + mbt);
@@ -89,7 +92,8 @@ public final class MbtService {
                     Map.copyOf(binaryJarBySourceJar),
                     List.copyOf(sources.values()),
                     sourceRoots,
-                    collector));
+                    collector,
+                    Map.copyOf(cacheKeysBySourceUri)));
         } catch (IOException e) {
             log(MessageType.Error, "Failed to load mbt.json " + mbt + ": " + e.getMessage());
         } catch (RuntimeException e) {
@@ -179,9 +183,17 @@ public final class MbtService {
         return state.get().scanCollector;
     }
 
+    /**
+     * Cache keys for external inputs, keyed by {@link InputSource#sourceUri()}.
+     * Workspace {@link DirInput}s are omitted.
+     */
+    public Map<String, CacheKey> cacheKeysBySourceUri() {
+        return state.get().cacheKeysBySourceUri;
+    }
+
     private void extractInfo(MbtInfo info, Path workspacePath, Map<String, String> sourceJarByBinaryJar,
-                             Map<String, InputSource> sources, ScanCollector collector,
-                             Map<String, Target> targets) {
+                             Map<String, InputSource> sources, Map<String, CacheKey> cacheKeysBySourceUri,
+                             ScanCollector collector, Map<String, Target> targets) {
         Map<String, MbtDependencyModuleInfo> dependencyModuleInfos = new HashMap<>();
 
         if (info.dependencyModules != null) {
@@ -202,6 +214,10 @@ public final class MbtService {
                 if (!sources.containsKey(dependencyModuleInfo.id)) {
                     JarInput jarInput = new JarInput(binaryJarPath, collector);
                     sources.put(dependencyModuleInfo.id, jarInput);
+                    if (dependencyModuleInfo.id != null && !dependencyModuleInfo.id.isBlank()) {
+                        cacheKeysBySourceUri.putIfAbsent(
+                                jarInput.sourceUri(), CacheKey.dep(dependencyModuleInfo.id));
+                    }
                     if (sourceJar != null && !sameArchive(binaryJar, sourceJar)) {
                         // Key by JarInput.sourceUri() (jar:file:…!/), matching
                         // TypeEntry#sourceUri() stamped on indexed entries.
@@ -220,7 +236,7 @@ public final class MbtService {
         for (String namespaceId : namespaceIds) {
             MbtTargetInfo targetInfo = info.namespaces.get(namespaceId);
             Target target = buildTarget(namespaceId, targetInfo, workspacePath, dependencyModuleInfos,
-                    info.namespaces, sources, sourceJarByBinaryJar, collector);
+                    info.namespaces, sources, sourceJarByBinaryJar, cacheKeysBySourceUri, collector);
             targets.put(namespaceId, target);
         }
     }
@@ -232,6 +248,7 @@ public final class MbtService {
                                       Map<String, MbtTargetInfo> namespaces,
                                       Map<String, InputSource> sources,
                                       Map<String, String> sourceJarByBinaryJar,
+                                      Map<String, CacheKey> cacheKeysBySourceUri,
                                       ScanCollector collector) {
         List<ClasspathEntry> classpathEntries = new ArrayList<>();
         List<String> ownSourceRootUris = new ArrayList<>();
@@ -253,11 +270,13 @@ public final class MbtService {
                 jdk = parsed;
             }
         }
+        jdk = jdk.toAbsolutePath().normalize();
         JrtInput jrtInput = new JrtInput(jdk, collector);
         String jdkSourceUri = jrtInput.sourceUri();
 
         if (!sources.containsKey(jdkSourceUri)) {
             sources.put(jdkSourceUri, jrtInput);
+            cacheKeysBySourceUri.putIfAbsent(jdkSourceUri, CacheKey.jdk(jdk.toString()));
             Path sourcePath = jdk.resolve("lib/src.zip");
             if (Files.isRegularFile(sourcePath)) {
                 sourceJarByBinaryJar.put(jdkSourceUri, sourcePath.toUri().toString());
@@ -457,9 +476,10 @@ public final class MbtService {
                          Map<String, String> binaryJarBySourceJar,
                          Collection<InputSource> inputSources,
                          List<IndexService.SourceRoot> sourceRoots,
-                         ScanCollector scanCollector) {
+                         ScanCollector scanCollector,
+                         Map<String, CacheKey> cacheKeysBySourceUri) {
         static State empty() {
-            return new State(Map.of(), Map.of(), Map.of(), List.of(), List.of(), null);
+            return new State(Map.of(), Map.of(), Map.of(), List.of(), List.of(), null, Map.of());
         }
     }
 }

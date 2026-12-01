@@ -73,10 +73,20 @@ public final class TypeEntryCodec {
     private TypeEntryCodec() {}
 
     public static byte[] encode(TypeEntry entry) {
+        return encode(entry, StringInterner.PROCESS);
+    }
+
+    /**
+     * Encode using {@code strings} for string ids (process table or file-local).
+     */
+    public static byte[] encode(TypeEntry entry, StringInterner strings) {
         if (entry == null) {
             throw new IllegalArgumentException("entry must not be null");
         }
-        Writer w = new Writer();
+        if (strings == null) {
+            strings = StringInterner.PROCESS;
+        }
+        Writer w = new Writer(strings);
         if (entry instanceof SourceTypeEntry source) {
             // Identity prefix: always store the compact effective path so the
             // index can resolve resourceUri from a peek without reading the rest.
@@ -111,7 +121,7 @@ public final class TypeEntryCodec {
      * Peek {@code sourceUri} from the blob prefix without decoding the rest.
      */
     public static String peekSourceUri(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob));
+        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
         return r.readString();
     }
 
@@ -119,7 +129,7 @@ public final class TypeEntryCodec {
      * Peek {@code resourcePath} from the blob prefix without decoding the rest.
      */
     public static String peekResourcePath(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob));
+        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
         r.readString(); // sourceUri
         return r.readString();
     }
@@ -130,12 +140,33 @@ public final class TypeEntryCodec {
      * when both are needed (single pass over the leading varints).
      */
     public static String[] peekIdentity(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob));
+        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
         return new String[]{r.readString(), r.readString()};
     }
 
+    /**
+     * Peek {@code jvmOwnerName} from the blob prefix without decoding the
+     * rest. Skips the leading sourceUri/resourcePath uvarint ids (no
+     * {@link StringTable} lookup) and the kind byte.
+     */
+    public static String peekJvmOwnerName(byte[] blob) {
+        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
+        r.skipUnsignedVarInt(); // sourceUri id
+        r.skipUnsignedVarInt(); // resourcePath id
+        r.readByte();           // kind
+        return r.readString();
+    }
+
     public static TypeEntry decode(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob));
+        return decode(blob, StringInterner.PROCESS);
+    }
+
+    /** Decode using {@code strings} for string ids (process table or file-local). */
+    public static TypeEntry decode(byte[] blob, StringInterner strings) {
+        if (strings == null) {
+            strings = StringInterner.PROCESS;
+        }
+        Reader r = new Reader(requireBlob(blob), strings);
         String sourceUri = r.readString();
         String resourcePath = r.readString();
         byte kind = r.readByte();
@@ -173,6 +204,267 @@ public final class TypeEntryCodec {
             throw new IllegalArgumentException("blob must be non-empty");
         }
         return blob;
+    }
+
+    /**
+     * Stream a blob from one string table to another without allocating a
+     * {@link TypeEntry} graph. Optionally replace the leading {@code sourceUri}.
+     *
+     * @param sourceUriOverride when non-null, written as the blob's sourceUri
+     *                          instead of the value stored in {@code blob}
+     */
+    public static byte[] reintern(byte[] blob, StringInterner from, StringInterner to,
+                                  String sourceUriOverride) {
+        if (from == null) from = StringInterner.PROCESS;
+        if (to == null) to = StringInterner.PROCESS;
+        byte[] src = requireBlob(blob);
+        Reader r = new Reader(src, from);
+        Writer w = new Writer(to, Math.max(256, src.length + (src.length >>> 3)));
+        return transform(r, w, sourceUriOverride, INTERN_COPY);
+    }
+
+    /**
+     * Rewrite string-table uvarint ids in {@code blob} using
+     * {@code idMap[localId] = newId} (id {@code 0} stays {@code 0}). Does not
+     * resolve strings except when {@code sourceUriOverride} is interned into
+     * the process table. Prefer this over {@link #reintern} when loading a
+     * cache slice whose file-local table was already {@link StringTable#internAll}.
+     */
+    public static byte[] remapStringIds(byte[] blob, int[] idMap, String sourceUriOverride) {
+        if (idMap == null || idMap.length == 0) {
+            throw new IllegalArgumentException("idMap must be non-empty");
+        }
+        byte[] src = requireBlob(blob);
+        Reader r = new Reader(src, StringInterner.PROCESS);
+        Writer w = new Writer(StringInterner.PROCESS, Math.max(256, src.length + (src.length >>> 3)));
+        return transform(r, w, sourceUriOverride, remapCopy(idMap));
+    }
+
+    @FunctionalInterface
+    private interface StringCopier {
+        void copy(Reader r, Writer w);
+    }
+
+    private static final StringCopier INTERN_COPY = (r, w) -> w.writeString(r.readString());
+
+    private static StringCopier remapCopy(int[] idMap) {
+        return (r, w) -> {
+            int id = r.readUnsignedVarInt();
+            if (id < 0 || id >= idMap.length) {
+                throw new IllegalArgumentException("string id out of range: " + id);
+            }
+            w.writeUnsignedVarInt(idMap[id]);
+        };
+    }
+
+    private static byte[] transform(Reader r, Writer w, String sourceUriOverride,
+                                    StringCopier strings) {
+        if (sourceUriOverride != null) {
+            r.skipUnsignedVarInt(); // discard stored sourceUri id
+            w.writeString(sourceUriOverride);
+        } else {
+            strings.copy(r, w);
+        }
+        strings.copy(r, w); // resourcePath
+        byte kind = r.readByte();
+        w.writeByte(kind);
+        copyCommon(r, w, strings);
+        if (kind == KIND_SOURCE) {
+            w.writeByte(r.readByte()); // declKind ordinal
+            copyHints(r, w, strings);
+        } else if (kind != KIND_CLASSFILE) {
+            throw new IllegalArgumentException("unknown TypeEntry kind: " + kind);
+        }
+        return w.toByteArray();
+    }
+
+    private static void copyCommon(Reader r, Writer w, StringCopier strings) {
+        strings.copy(r, w); // jvmOwnerName
+        copyVarInt(r, w); // modifiers
+        copyType(r, w, strings);
+        copyTypeArray(r, w, strings);
+        copyTypeParams(r, w, strings);
+        copyFields(r, w, strings);
+        copyMethods(r, w, strings);
+        copyStringArray(r, w, strings);
+        copyTypeRefArray(r, w, strings);
+        copyRecordComponents(r, w, strings);
+        copyAnnotations(r, w, strings);
+    }
+
+    private static void copyType(Reader r, Writer w, StringCopier strings) {
+        byte tag = r.readByte();
+        w.writeByte(tag);
+        switch (tag) {
+            case T_NULL -> {}
+            case T_PRIMITIVE -> w.writeByte(r.readByte());
+            case T_ARRAY -> copyType(r, w, strings);
+            case T_TYPE_VAR -> strings.copy(r, w);
+            case T_WILDCARD -> {
+                w.writeByte(r.readByte());
+                copyType(r, w, strings);
+            }
+            case T_PARAMETERIZED -> {
+                copyType(r, w, strings);
+                copyTypeArray(r, w, strings);
+            }
+            case T_ANNOTATED -> {
+                copyType(r, w, strings);
+                copyAnnotations(r, w, strings);
+            }
+            case T_RESOLVED, T_UNRESOLVED -> strings.copy(r, w);
+            default -> throw new IllegalArgumentException("unknown Type tag: " + tag);
+        }
+    }
+
+    private static void copyTypeArray(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) copyType(r, w, strings);
+    }
+
+    private static void copyTypeRefArray(Reader r, Writer w, StringCopier strings) {
+        copyTypeArray(r, w, strings);
+    }
+
+    private static void copyTypeParams(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            strings.copy(r, w);
+            copyTypeArray(r, w, strings);
+        }
+    }
+
+    private static void copyFields(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            copyVarInt(r, w);
+            strings.copy(r, w);
+            copyType(r, w, strings);
+            copyBoxed(r, w, strings);
+            copyType(r, w, strings); // constantOwner (TypeRef or null)
+            strings.copy(r, w);
+            copyAnnotations(r, w, strings);
+        }
+    }
+
+    private static void copyMethods(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            copyVarInt(r, w);
+            strings.copy(r, w);
+            copyType(r, w, strings);
+            copyParameters(r, w, strings);
+            copyTypeArray(r, w, strings);
+            copyTypeParams(r, w, strings);
+            w.writeByte(r.readByte());
+            copyAnnotationValue(r, w, strings);
+            copyAnnotations(r, w, strings);
+        }
+    }
+
+    private static void copyParameters(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            strings.copy(r, w);
+            copyVarInt(r, w);
+            copyType(r, w, strings);
+            copyAnnotations(r, w, strings);
+        }
+    }
+
+    private static void copyRecordComponents(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            strings.copy(r, w);
+            copyType(r, w, strings);
+            copyAnnotations(r, w, strings);
+        }
+    }
+
+    private static void copyAnnotations(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) copyAnnotation(r, w, strings);
+    }
+
+    private static void copyAnnotation(Reader r, Writer w, StringCopier strings) {
+        copyType(r, w, strings);
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) {
+            strings.copy(r, w);
+            copyAnnotationValue(r, w, strings);
+        }
+    }
+
+    private static void copyAnnotationValue(Reader r, Writer w, StringCopier strings) {
+        byte tag = r.readByte();
+        w.writeByte(tag);
+        if (tag == BOX_NULL) return;
+        switch (tag) {
+            case AV_PRIMITIVE -> copyBoxed(r, w, strings);
+            case AV_STR -> strings.copy(r, w);
+            case AV_CLASS_REF -> copyType(r, w, strings);
+            case AV_ENUM_CONST -> {
+                copyType(r, w, strings);
+                strings.copy(r, w);
+            }
+            case AV_ARR -> {
+                int n = r.readVarInt();
+                w.writeVarInt(n);
+                for (int i = 0; i < n; i++) copyAnnotationValue(r, w, strings);
+            }
+            case AV_NESTED -> copyAnnotation(r, w, strings);
+            case AV_UNSUPPORTED -> strings.copy(r, w);
+            default -> throw new IllegalArgumentException("unknown AnnotationValue tag: " + tag);
+        }
+    }
+
+    private static void copyBoxed(Reader r, Writer w, StringCopier strings) {
+        byte tag = r.readByte();
+        w.writeByte(tag);
+        switch (tag) {
+            case BOX_NULL -> {}
+            case BOX_BOOLEAN, BOX_BYTE -> w.writeByte(r.readByte());
+            case BOX_SHORT, BOX_CHAR, BOX_INT, BOX_FLOAT -> copyVarInt(r, w);
+            case BOX_LONG, BOX_DOUBLE -> copyVarLong(r, w);
+            case BOX_STRING -> strings.copy(r, w);
+            default -> throw new IllegalArgumentException("unknown boxed tag: " + tag);
+        }
+    }
+
+    private static void copyHints(Reader r, Writer w, StringCopier strings) {
+        strings.copy(r, w); // sourcePackage
+        int singleCount = r.readVarInt();
+        w.writeVarInt(singleCount);
+        for (int i = 0; i < singleCount; i++) {
+            strings.copy(r, w);
+            strings.copy(r, w);
+        }
+        copyStringArray(r, w, strings);
+        int siblingCount = r.readVarInt();
+        w.writeVarInt(siblingCount);
+        for (int i = 0; i < siblingCount; i++) strings.copy(r, w);
+    }
+
+    private static void copyStringArray(Reader r, Writer w, StringCopier strings) {
+        int n = r.readVarInt();
+        w.writeVarInt(n);
+        for (int i = 0; i < n; i++) strings.copy(r, w);
+    }
+
+    private static void copyVarInt(Reader r, Writer w) {
+        w.writeVarInt(r.readVarInt());
+    }
+
+    private static void copyVarLong(Reader r, Writer w) {
+        w.writeVarLong(r.readVarLong());
     }
 
     private static void writeCommon(
@@ -707,7 +999,17 @@ public final class TypeEntryCodec {
 
     /** Little-endian varint writer backed by a growable byte buffer. */
     private static final class Writer {
-        private final ByteArrayOutputStream buf = new ByteArrayOutputStream(256);
+        private final ByteArrayOutputStream buf;
+        private final StringInterner strings;
+
+        Writer(StringInterner strings) {
+            this(strings, 256);
+        }
+
+        Writer(StringInterner strings, int capacityHint) {
+            this.strings = strings;
+            this.buf = new ByteArrayOutputStream(Math.max(32, capacityHint));
+        }
 
         void writeByte(byte b) {
             buf.write(b);
@@ -723,10 +1025,10 @@ public final class TypeEntryCodec {
         }
 
         void writeString(String s) {
-            writeUnsignedVarInt(StringTable.intern(s));
+            writeUnsignedVarInt(strings.intern(s));
         }
 
-        private void writeUnsignedVarInt(int value) {
+        void writeUnsignedVarInt(int value) {
             while ((value & ~0x7F) != 0) {
                 buf.write((value & 0x7F) | 0x80);
                 value >>>= 7;
@@ -749,10 +1051,12 @@ public final class TypeEntryCodec {
 
     private static final class Reader {
         private final byte[] data;
+        private final StringInterner strings;
         private int pos;
 
-        Reader(byte[] data) {
+        Reader(byte[] data, StringInterner strings) {
             this.data = data;
+            this.strings = strings;
         }
 
         byte readByte() {
@@ -771,10 +1075,18 @@ public final class TypeEntryCodec {
         }
 
         String readString() {
-            return StringTable.get(readUnsignedVarInt());
+            return strings.get(readUnsignedVarInt());
         }
 
-        private int readUnsignedVarInt() {
+        /** Advance past a uvarint without materializing its value. */
+        void skipUnsignedVarInt() {
+            while (true) {
+                byte b = readByte();
+                if ((b & 0x80) == 0) return;
+            }
+        }
+
+        int readUnsignedVarInt() {
             int result = 0;
             int shift = 0;
             while (true) {

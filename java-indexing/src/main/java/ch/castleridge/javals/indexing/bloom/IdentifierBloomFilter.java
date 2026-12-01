@@ -35,6 +35,34 @@ public final class IdentifierBloomFilter {
         this.hashCount = hashCount;
     }
 
+    /** Reconstruct a filter from a previously persisted bit set. */
+    public static IdentifierBloomFilter fromBits(long[] bits, int bitCount, int hashCount) {
+        if (bits == null || bits.length == 0) {
+            throw new IllegalArgumentException("bits must be non-empty");
+        }
+        if (bitCount <= 0 || hashCount <= 0) {
+            throw new IllegalArgumentException("bitCount and hashCount must be positive");
+        }
+        return new IdentifierBloomFilter(bits.clone(), bitCount, hashCount);
+    }
+
+    public long[] bits() {
+        return bits.clone();
+    }
+
+    /** Uncloned bit words for trusted persistence writers. */
+    public long[] bitsRef() {
+        return bits;
+    }
+
+    public int bitCount() {
+        return bitCount;
+    }
+
+    public int hashCount() {
+        return hashCount;
+    }
+
     /**
      * Build a filter sized for {@code expectedElements} distinct names.
      */

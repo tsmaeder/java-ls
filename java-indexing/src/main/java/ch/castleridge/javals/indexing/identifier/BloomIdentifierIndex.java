@@ -18,7 +18,7 @@ import ch.castleridge.javals.indexing.model.StringTable;
  * Per-resource {@link IdentifierBloomFilter} store. Candidate lookup scans
  * every live slot; names are discarded after the filter is built.
  */
-final class BloomIdentifierIndex implements IdentifierIndex {
+public final class BloomIdentifierIndex implements IdentifierIndex {
 
     private final List<Slot> slots = new ArrayList<>();
 
@@ -35,6 +35,34 @@ final class BloomIdentifierIndex implements IdentifierIndex {
                 StringTable.intern(sourceUri),
                 StringTable.intern(resourcePath),
                 IdentifierBloomFilter.create(input)));
+    }
+
+    /** Register a pre-built filter (e.g. restored from the on-disk index cache). */
+    public void registerFilter(String sourceUri, String resourcePath, IdentifierBloomFilter filter) {
+        if (sourceUri == null && resourcePath == null) return;
+        if (filter == null) {
+            throw new IllegalArgumentException("filter must not be null");
+        }
+        slots.add(new Slot(
+                StringTable.intern(sourceUri),
+                StringTable.intern(resourcePath),
+                filter));
+    }
+
+    /** Export live bloom slots for persistence. */
+    public void forEachFilter(BloomSlotConsumer consumer) {
+        if (consumer == null) return;
+        for (Slot slot : slots) {
+            consumer.accept(
+                    StringTable.get(slot.sourceUriId),
+                    StringTable.get(slot.resourcePathId),
+                    slot.filter);
+        }
+    }
+
+    @FunctionalInterface
+    public interface BloomSlotConsumer {
+        void accept(String sourceUri, String resourcePath, IdentifierBloomFilter filter);
     }
 
     @Override

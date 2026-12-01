@@ -28,6 +28,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import ch.castleridge.javals.indexing.FileIndexerRegistry;
 import ch.castleridge.javals.indexing.bytecode.BytecodeIndexer;
+import ch.castleridge.javals.indexing.cache.CacheKey;
+import ch.castleridge.javals.indexing.cache.CacheWritePayload;
+import ch.castleridge.javals.indexing.cache.IndexCache;
+import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.index.InMemoryIndex;
 import ch.castleridge.javals.indexing.source.SourceIndexer;
@@ -65,6 +69,8 @@ public final class Scanner {
     private final ForkJoinPool pool;
     private final boolean ownsPool;
     private final FileIndexerRegistry indexers;
+    private IndexCache indexCache;
+    private Map<String, CacheKey> cacheKeysBySourceUri = Map.of();
 
     public Scanner() {
         this(FileIndexerRegistry.defaults());
@@ -103,6 +109,17 @@ public final class Scanner {
         this.pool = pool;
         this.ownsPool = owns;
         this.indexers = indexers == null ? FileIndexerRegistry.defaults() : indexers;
+    }
+
+    /**
+     * Enable the on-disk external-source cache for subsequent {@link #scan}
+     * calls. {@code keysBySourceUri} maps {@link InputSource#sourceUri()} to
+     * a {@link CacheKey}; missing entries are not cached.
+     */
+    public Scanner withIndexCache(IndexCache cache, Map<String, CacheKey> keysBySourceUri) {
+        this.indexCache = cache;
+        this.cacheKeysBySourceUri = keysBySourceUri == null ? Map.of() : Map.copyOf(keysBySourceUri);
+        return this;
     }
 
     /** Indexes {@code sources} into {@code into}; see {@link #scan}. */
@@ -242,6 +259,22 @@ public final class Scanner {
             ScanProgressListener progress, ConcurrentHashMap<String, AtomicLong> indexWorkNanos) {
         InputSource src = slot.source();
         String srcUri = src.sourceUri();
+
+        CacheKey cacheKey = cacheKeysBySourceUri.get(srcUri);
+        SourceFingerprint fp = null;
+        if (indexCache != null && cacheKey != null && !(src instanceof DirInput)) {
+            fp = SourceFingerprint.of(src);
+            if (fp != null) {
+                IdentifierIndexKind kind = identifierKindOf(into);
+                if (indexCache.tryLoadInto(cacheKey, fp, srcUri, kind, into)) {
+                    if (progress != null) {
+                        progress.onFileIndexed(srcUri, slot.index(), slot.total(), 1);
+                    }
+                    return;
+                }
+            }
+        }
+
         Index temp = into.newEmpty();
         List<ForkJoinTask<?>> indexTasks = new ArrayList<>();
         AtomicInteger filesInSource = new AtomicInteger();
@@ -284,6 +317,23 @@ public final class Scanner {
             }
         }
         into.addAll(temp);
+        // Compact snapshot + low-priority async write: do not retain the temp
+        // index's secondary maps, and do not block the scan on encode/IO.
+        if (indexCache != null && cacheKey != null && temp instanceof InMemoryIndex mem) {
+            if (fp == null) {
+                fp = SourceFingerprint.of(src);
+            }
+            if (fp != null) {
+                indexCache.enqueueWrite(cacheKey, fp, CacheWritePayload.capture(mem));
+            }
+        }
+    }
+
+    private static IdentifierIndexKind identifierKindOf(Index into) {
+        if (into instanceof InMemoryIndex mem) {
+            return mem.identifierKind();
+        }
+        return IdentifierIndexKind.BLOOM;
     }
 
     /** Package-visible so phase-order tests can inspect ordinals. */

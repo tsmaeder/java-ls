@@ -59,6 +59,130 @@ class TypeEntryCodecTest {
     }
 
     @Test
+    void reinternRemapsStringTablesAndSourceUriWithoutObjectGraph() {
+        ClassFileTypeEntry original = new ClassFileTypeEntry(
+                "com/example/Hello.class",
+                "jar:file:///old.jar!/",
+                "com/example/Hello",
+                0x0021,
+                TypeRef.resolved("java/lang/Object"),
+                EmptyArrays.TYPE,
+                EmptyArrays.TYPE_PARAM,
+                EmptyArrays.FIELD,
+                EmptyArrays.METHOD,
+                EmptyArrays.STRING,
+                EmptyArrays.TYPE_REF,
+                EmptyArrays.RECORD_COMPONENT,
+                EmptyArrays.ANNOTATION_REF);
+
+        LocalTable local = new LocalTable();
+        byte[] onDisk = TypeEntryCodec.reintern(
+                TypeEntryCodec.encode(original), StringInterner.PROCESS, local, null);
+        byte[] remapped = TypeEntryCodec.reintern(
+                onDisk, local, StringInterner.PROCESS, "jar:file:///new.jar!/");
+
+        TypeEntry decoded = TypeEntryCodec.decode(remapped);
+        assertInstanceOf(ClassFileTypeEntry.class, decoded);
+        assertEquals("jar:file:///new.jar!/", decoded.sourceUri());
+        assertDeepEquals(new ClassFileTypeEntry(
+                original.resourcePath(),
+                "jar:file:///new.jar!/",
+                original.jvmOwnerName(),
+                original.modifiers(),
+                original.superRef(),
+                original.interfaceRefs(),
+                original.typeParams(),
+                original.fields(),
+                original.methods(),
+                original.innerTypeJvmNames(),
+                original.permittedSubclasses(),
+                original.recordComponents(),
+                original.annotations()), decoded);
+
+        int[] idMap = StringTable.internAll(local.strings());
+        byte[] viaMap = TypeEntryCodec.remapStringIds(
+                onDisk, idMap, "jar:file:///new.jar!/");
+        org.junit.jupiter.api.Assertions.assertArrayEquals(remapped, viaMap);
+    }
+
+    @Test
+    void reinternMatchesDecodeEncodeForRichSourceEntry() {
+        SourceTypeEntry original = new SourceTypeEntry(
+                "demo/Box.java",
+                "file:///ws/",
+                "demo/Box",
+                0x0001,
+                TypeDeclKind.CLASS,
+                TypeRef.resolved("java/lang/Object"),
+                EmptyArrays.TYPE,
+                EmptyArrays.TYPE_PARAM,
+                new FieldEntry[]{
+                        new FieldEntry(0x0001, "n", Type.Primitive.INT, Integer.valueOf(1),
+                                null, null, EmptyArrays.ANNOTATION_REF)
+                },
+                EmptyArrays.METHOD,
+                EmptyArrays.STRING,
+                EmptyArrays.TYPE_REF,
+                EmptyArrays.RECORD_COMPONENT,
+                EmptyArrays.ANNOTATION_REF,
+                new SourceResolutionHints("demo", Map.of("List", "java/util/List"),
+                        new String[]{"java/util"}, Set.of("Box")));
+
+        LocalTable local = new LocalTable();
+        byte[] process = TypeEntryCodec.encode(original);
+        byte[] viaObjects = TypeEntryCodec.encode(
+                TypeEntryCodec.decode(process), local);
+        byte[] viaStream = TypeEntryCodec.reintern(process, StringInterner.PROCESS, local, null);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(viaObjects, viaStream);
+
+        byte[] backObjects = TypeEntryCodec.encode(
+                TypeEntryCodec.decode(viaStream, local), StringInterner.PROCESS);
+        byte[] backStream = TypeEntryCodec.reintern(
+                viaStream, local, StringInterner.PROCESS, "file:///other/");
+        TypeEntry expected = TypeEntryCodec.decode(backObjects);
+        // Override only in stream path — compare after forcing same uri on object path.
+        if (expected instanceof SourceTypeEntry s) {
+            expected = new SourceTypeEntry(
+                    s.resourcePath(), "file:///other/", s.jvmOwnerName(), s.modifiers(), s.declKind(),
+                    s.superRef(), s.interfaceRefs(), s.typeParams(), s.fields(), s.methods(),
+                    s.innerTypeJvmNames(), s.permittedSubclasses(), s.recordComponents(),
+                    s.annotations(), s.hints());
+        }
+        assertDeepEquals(expected, TypeEntryCodec.decode(backStream));
+    }
+
+    /** Tiny file-local string table for reintern tests. */
+    private static final class LocalTable implements StringInterner {
+        private final java.util.ArrayList<String> byId = new java.util.ArrayList<>();
+        private final java.util.HashMap<String, Integer> toId = new java.util.HashMap<>();
+
+        LocalTable() {
+            byId.add(null);
+        }
+
+        @Override
+        public int intern(String s) {
+            if (s == null) return 0;
+            Integer existing = toId.get(s);
+            if (existing != null) return existing;
+            int id = byId.size();
+            byId.add(s);
+            toId.put(s, id);
+            return id;
+        }
+
+        @Override
+        public String get(int id) {
+            if (id <= 0 || id >= byId.size()) return null;
+            return byId.get(id);
+        }
+
+        java.util.List<String> strings() {
+            return java.util.Collections.unmodifiableList(byId);
+        }
+    }
+
+    @Test
     void roundTripsRichSourceEntry() {
         Type listOfString = Type.parameterized(
                 TypeRef.resolved("java/util/List"),
@@ -318,6 +442,7 @@ class TypeEntryCodecTest {
         byte[] blob = TypeEntryCodec.encode(original);
         assertEquals("jar:file:///lib.jar!/", TypeEntryCodec.peekSourceUri(blob));
         assertEquals("com/example/Hello.class", TypeEntryCodec.peekResourcePath(blob));
+        assertEquals("com/example/Hello", TypeEntryCodec.peekJvmOwnerName(blob));
         String[] identity = TypeEntryCodec.peekIdentity(blob);
         assertEquals("jar:file:///lib.jar!/", identity[0]);
         assertEquals("com/example/Hello.class", identity[1]);
@@ -325,6 +450,7 @@ class TypeEntryCodecTest {
         TypeEntry decoded = TypeEntryCodec.decode(blob);
         assertInstanceOf(ClassFileTypeEntry.class, decoded);
         assertEquals("com/example/Hello.class", ((ClassFileTypeEntry) decoded).resourcePath());
+        assertEquals(decoded.jvmOwnerName(), TypeEntryCodec.peekJvmOwnerName(blob));
         assertDeepEquals(original, decoded);
     }
 
@@ -350,11 +476,43 @@ class TypeEntryCodecTest {
         byte[] blob = TypeEntryCodec.encode(original);
         assertEquals("file:///src/", TypeEntryCodec.peekSourceUri(blob));
         assertEquals("pkg/Outer.java", TypeEntryCodec.peekResourcePath(blob));
+        assertEquals("pkg/Outer$Inner", TypeEntryCodec.peekJvmOwnerName(blob));
 
         TypeEntry decoded = TypeEntryCodec.decode(blob);
         assertInstanceOf(SourceTypeEntry.class, decoded);
         assertEquals("pkg/Outer.java", ((SourceTypeEntry) decoded).resourcePath());
+        assertEquals(decoded.jvmOwnerName(), TypeEntryCodec.peekJvmOwnerName(blob));
         assertDeepEquals(original, decoded);
+    }
+
+    @Test
+    void peekJvmOwnerNameSkipsMultiByteLeadingUvarints() {
+        // Push process StringTable ids past 127 so sourceUri/resourcePath
+        // encode as multi-byte uvarints; a fixed-offset peek would mis-read.
+        for (int i = 0; i < 200; i++) {
+            StringTable.intern("peek-pad-" + i);
+        }
+        ClassFileTypeEntry original = new ClassFileTypeEntry(
+                "com/example/Wide.class",
+                "jar:file:///wide-" + System.nanoTime() + ".jar!/",
+                "com/example/WideOwner",
+                0x0021,
+                TypeRef.resolved("java/lang/Object"),
+                EmptyArrays.TYPE,
+                EmptyArrays.TYPE_PARAM,
+                EmptyArrays.FIELD,
+                EmptyArrays.METHOD,
+                EmptyArrays.STRING,
+                EmptyArrays.TYPE_REF,
+                EmptyArrays.RECORD_COMPONENT,
+                EmptyArrays.ANNOTATION_REF);
+
+        byte[] blob = TypeEntryCodec.encode(original);
+        assertTrue(StringTable.intern(original.sourceUri()) > 127);
+        assertTrue(StringTable.intern(original.resourcePath()) > 127);
+        assertEquals("com/example/WideOwner", TypeEntryCodec.peekJvmOwnerName(blob));
+        assertEquals(TypeEntryCodec.decode(blob).jvmOwnerName(),
+                TypeEntryCodec.peekJvmOwnerName(blob));
     }
 
     @Test

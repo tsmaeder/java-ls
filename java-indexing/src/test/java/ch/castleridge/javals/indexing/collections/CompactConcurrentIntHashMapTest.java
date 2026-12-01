@@ -75,6 +75,26 @@ class CompactConcurrentIntHashMapTest {
         }
     }
 
+    @Test
+    void computeIfAbsentHitsSkipFactory() {
+        CompactConcurrentIntHashMap<String> map =
+                new CompactConcurrentIntHashMap<>();
+        AtomicInteger calls = new AtomicInteger();
+
+        assertEquals(7, map.computeIfAbsent("a", key -> {
+            calls.incrementAndGet();
+            return 7;
+        }));
+        for (int i = 0; i < 1_000; i++) {
+            assertEquals(7, map.computeIfAbsent("a", key -> {
+                calls.incrementAndGet();
+                return 99;
+            }));
+        }
+        assertEquals(1, calls.get());
+        assertEquals(1, map.size());
+    }
+
     private record CollidingKey(int id) {
         @Override
         public int hashCode() {

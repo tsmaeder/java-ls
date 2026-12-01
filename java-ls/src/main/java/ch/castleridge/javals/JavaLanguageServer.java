@@ -223,9 +223,11 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
         refreshCompilerAfterMbtLoad();
         if (!mbtService.inputSources().isEmpty()) {
             if (coldStart) {
-                indexService.index(mbtService.inputSources(), mbtService.sourceRoots());
+                indexService.index(mbtService.inputSources(), mbtService.sourceRoots(),
+                        mbtService.cacheKeysBySourceUri());
             } else {
-                indexService.applyInputDelta(mbtService.inputSources(), mbtService.sourceRoots());
+                indexService.applyInputDelta(mbtService.inputSources(), mbtService.sourceRoots(),
+                        mbtService.cacheKeysBySourceUri());
             }
         }
         registerWatchers();

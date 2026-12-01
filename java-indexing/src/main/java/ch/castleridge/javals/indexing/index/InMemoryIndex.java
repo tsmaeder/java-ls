@@ -11,6 +11,7 @@
 package ch.castleridge.javals.indexing.index;
 
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiPredicate;
 import java.util.function.Supplier;
@@ -128,31 +129,18 @@ public final class InMemoryIndex implements Index {
     private final Map<String, List<ModuleEntry>> modulesBySourceUri = new HashMap<>();
     /** Live (non-tombstoned) type entries; {@link #typeCount} is the ID high-water mark. */
     private int liveTypeCount = 0;
-    // Observer list is touched once per merge and rarely mutated; guard it
-    // with the same lock and iterate a snapshot taken outside it.
-    private final List<Runnable> changedListeners = new ArrayList<>();
+    // Observer list is registered once at startup and notified often; COWAL
+    // keeps notify off the index R/W lock.
+    private final CopyOnWriteArrayList<Runnable> changedListeners = new CopyOnWriteArrayList<>();
 
     @Override
     public void addChangedListener(Runnable listener) {
         if (listener == null) return;
-        rwLock.writeLock().lock();
-        try {
-            changedListeners.add(listener);
-        } finally {
-            rwLock.writeLock().unlock();
-        }
+        changedListeners.add(listener);
     }
 
     private void notifyChanged() {
-        Runnable[] snapshot;
-        rwLock.readLock().lock();
-        try {
-            if (changedListeners.isEmpty()) return;
-            snapshot = changedListeners.toArray(new Runnable[0]);
-        } finally {
-            rwLock.readLock().unlock();
-        }
-        for (Runnable listener : snapshot) {
+        for (Runnable listener : changedListeners) {
             try {
                 listener.run();
             } catch (RuntimeException ignored) {
@@ -212,6 +200,46 @@ public final class InMemoryIndex implements Index {
         rwLock.writeLock().lock();
         try {
             appendEncodedTypeLocked(jvm, pkg, blob);
+        } finally {
+            rwLock.writeLock().unlock();
+        }
+        notifyChanged();
+    }
+
+    /**
+     * Bulk-import a cache slice under a single write lock: process-string
+     * type blobs, modules, and a same-kind identifier index. Used to load
+     * {@code .jix} files directly into the live workspace index.
+     */
+    public void importCacheSlice(byte[][] blobs, Collection<ModuleEntry> modules,
+                                 IdentifierIndex ids) {
+        boolean emptyBlobs = blobs == null || blobs.length == 0;
+        boolean emptyModules = modules == null || modules.isEmpty();
+        boolean emptyIds = ids == null || ids.isEmpty();
+        if (emptyBlobs && emptyModules && emptyIds) return;
+        if (ids != null && !ids.isEmpty() && ids.kind() != identifierKind) {
+            throw new IllegalArgumentException(
+                    "identifier kind mismatch: " + ids.kind() + " into " + identifierKind);
+        }
+        rwLock.writeLock().lock();
+        try {
+            if (!emptyBlobs) {
+                ensureTypeBlobCapacity(typeCount + blobs.length);
+                for (byte[] blob : blobs) {
+                    if (blob == null) continue;
+                    String jvm = peekJvmOwnerName(blob);
+                    if (Index.isSkippedJvmName(jvm)) continue;
+                    appendEncodedTypeLocked(jvm, packageOf(jvm), blob);
+                }
+            }
+            if (!emptyModules) {
+                for (ModuleEntry m : modules) {
+                    if (m != null) addModuleLocked(m);
+                }
+            }
+            if (!emptyIds) {
+                identifiers.addAll(ids);
+            }
         } finally {
             rwLock.writeLock().unlock();
         }
@@ -414,7 +442,7 @@ public final class InMemoryIndex implements Index {
      * names. Tombstoned slots are omitted so remapped ID indexes stay dense.
      * Blob array elements are shared by reference (no re-encode).
      */
-    TypeStoreSnapshot snapshotTypeStore() {
+    public TypeStoreSnapshot snapshotTypeStore() {
         return read(() -> {
             byte[][] blobs = new byte[liveTypeCount][];
             int n = 0;
@@ -599,9 +627,9 @@ public final class InMemoryIndex implements Index {
                 + (compactedPath == null ? "" : compactedPath);
     }
 
-    /** Peek jvmOwnerName via a full decode (rare: remove / merge paths only). */
+    /** Peek jvmOwnerName from the blob prefix (remove / merge / import paths). */
     private static String peekJvmOwnerName(byte[] blob) {
-        return TypeEntryCodec.decode(blob).jvmOwnerName();
+        return TypeEntryCodec.peekJvmOwnerName(blob);
     }
 
     private static String packageOf(String jvmOwnerName) {
@@ -878,7 +906,7 @@ public final class InMemoryIndex implements Index {
     }
 
     /** Snapshot of live canonical blobs and known packages. */
-    record TypeStoreSnapshot(
+    public record TypeStoreSnapshot(
             byte[][] blobs,
             Set<String> knownPackages) {}
 }

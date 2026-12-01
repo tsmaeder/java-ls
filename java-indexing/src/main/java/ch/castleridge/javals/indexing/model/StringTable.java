@@ -10,6 +10,7 @@
  */
 package ch.castleridge.javals.indexing.model;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -57,6 +58,22 @@ public final class StringTable {
             store(id, value);
             return id;
         });
+    }
+
+    /**
+     * Intern every entry of a dense id→string table (index {@code 0} is
+     * {@code null}). Returns {@code map} where {@code map[i] = intern(strings.get(i))}
+     * so blob uvarints can be rewritten without per-occurrence intern calls.
+     */
+    public static int[] internAll(List<String> strings) {
+        if (strings == null || strings.isEmpty()) {
+            return new int[]{0};
+        }
+        int[] map = new int[strings.size()];
+        for (int i = 1; i < strings.size(); i++) {
+            map[i] = intern(strings.get(i));
+        }
+        return map;
     }
 
     /** Reverse lookup; id {@code 0} returns {@code null}. */

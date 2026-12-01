@@ -96,15 +96,46 @@ public final class CompactConcurrentIntHashMap<K> {
 
     /**
      * Returns the value for {@code key}, creating it while holding the map's
-     * write lock if no value is present.
+     * write lock if no value is present. Hits take only an optimistic or
+     * read lock; the write lock is acquired only on insert.
      */
     public int computeIfAbsent(K key, ToIntFunction<? super K> factory) {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(factory, "factory");
 
-        long stamp = lock.writeLock();
+        long stamp = lock.tryOptimisticRead();
+        Object[] currentKeys = keys;
+        int[] currentValues = values;
+        int slot = findSlot(key, currentKeys);
+        if (currentKeys[slot] != null) {
+            int value = currentValues[slot];
+            if (lock.validate(stamp)) {
+                return value;
+            }
+            stamp = lock.readLock();
+            try {
+                slot = findSlot(key, keys);
+                if (keys[slot] != null) {
+                    return values[slot];
+                }
+            } finally {
+                lock.unlockRead(stamp);
+            }
+        } else if (!lock.validate(stamp)) {
+            stamp = lock.readLock();
+            try {
+                slot = findSlot(key, keys);
+                if (keys[slot] != null) {
+                    return values[slot];
+                }
+            } finally {
+                lock.unlockRead(stamp);
+            }
+        }
+
+        stamp = lock.writeLock();
         try {
-            int slot = findSlot(key, keys);
+            slot = findSlot(key, keys);
             if (keys[slot] != null) {
                 return values[slot];
             }

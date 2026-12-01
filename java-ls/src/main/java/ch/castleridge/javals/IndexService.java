@@ -30,6 +30,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import ch.castleridge.javals.indexing.FileIndexerRegistry;
 import ch.castleridge.javals.indexing.bytecode.BytecodeIndexer;
+import ch.castleridge.javals.indexing.cache.CacheKey;
+import ch.castleridge.javals.indexing.cache.IndexCache;
 import ch.castleridge.javals.indexing.cli.HeapSizeEstimator;
 import ch.castleridge.javals.indexing.scan.DirInput;
 import ch.castleridge.javals.indexing.scan.InputSource;
@@ -67,13 +69,22 @@ public final class IndexService {
         t.setDaemon(true);
         return t;
     });
+    private final IndexCache indexCache;
     private volatile SourceIndexer sourceIndexer = SourceIndexer.javac();
     private volatile BytecodeIndexer bytecodeIndexer = BytecodeIndexer.asm();
     private volatile FileIndexerRegistry fileIndexers = FileIndexerRegistry.defaults();
     private volatile IdentifierIndexKind identifierIndexKind = IdentifierIndexKind.BLOOM;
+    private volatile Map<String, CacheKey> cacheKeysBySourceUri = Map.of();
 
     public IndexService(JavaLanguageServer server) {
         this.server = server;
+        this.indexCache = IndexCache.userDefault(msg -> log(MessageType.Warning, msg));
+    }
+
+    /** Package-visible for tests that use an isolated cache root. */
+    IndexService(JavaLanguageServer server, IndexCache indexCache) {
+        this.server = server;
+        this.indexCache = indexCache;
     }
 
     public void setSourceIndexer(SourceIndexer sourceIndexer) {
@@ -196,10 +207,20 @@ public final class IndexService {
      * {@code sourceRoots} for watched-file updates.
      */
     public void index(Collection<InputSource> sources, List<SourceRoot> sourceRoots) {
+        index(sources, sourceRoots, cacheKeysBySourceUri);
+    }
+
+    /**
+     * Like {@link #index(Collection, List)} but supplies cache keys for
+     * external jars / JDK (from {@link MbtService#cacheKeysBySourceUri()}).
+     */
+    public void index(Collection<InputSource> sources, List<SourceRoot> sourceRoots,
+                      Map<String, CacheKey> cacheKeys) {
         if (sources == null || sources.isEmpty()) {
             log(MessageType.Warning, "No input sources to index");
             return;
         }
+        this.cacheKeysBySourceUri = cacheKeys == null ? Map.of() : Map.copyOf(cacheKeys);
         try {
             Index index = new InMemoryIndex(identifierIndexKind);
             index.addChangedListener(this::notifyIndexChanged);
@@ -213,7 +234,7 @@ public final class IndexService {
             ScanResult scan;
             ScanCollector collector = findScanCollector(sources);
             try {
-                Scanner scanner = new Scanner(fileIndexers);
+                Scanner scanner = newScanner();
                 scan = scanner.scan(sources, index, progress::fileIndexed);
             } finally {
                 // End before the "Indexed" ready log so awaitIndexReady cannot
@@ -235,12 +256,18 @@ public final class IndexService {
      * Falls back to {@link #index} when no index exists yet.
      */
     public void applyInputDelta(Collection<InputSource> newSources, List<SourceRoot> newRoots) {
+        applyInputDelta(newSources, newRoots, cacheKeysBySourceUri);
+    }
+
+    public void applyInputDelta(Collection<InputSource> newSources, List<SourceRoot> newRoots,
+                                Map<String, CacheKey> cacheKeys) {
         if (newSources == null || newSources.isEmpty()) {
             log(MessageType.Warning, "No input sources to index");
             return;
         }
+        this.cacheKeysBySourceUri = cacheKeys == null ? Map.of() : Map.copyOf(cacheKeys);
         if (state.get().index == null) {
-            index(newSources, newRoots);
+            index(newSources, newRoots, this.cacheKeysBySourceUri);
             return;
         }
         try {
@@ -258,7 +285,7 @@ public final class IndexService {
         State current = state.get();
         Index index = current.index;
         if (index == null) {
-            index(newSources, newRoots);
+            index(newSources, newRoots, cacheKeysBySourceUri);
             return;
         }
 
@@ -317,7 +344,7 @@ public final class IndexService {
         ScanResult scan;
         ScanCollector collector = findScanCollector(pending);
         try {
-            Scanner scanner = new Scanner(fileIndexers);
+            Scanner scanner = newScanner();
             scan = scanner.scan(pending, index, progress::fileIndexed);
         } finally {
             progress.end(null);
@@ -327,6 +354,14 @@ public final class IndexService {
                 + ", replaced=" + replaced.size()
                 + " in " + scan.elapsedMs() + " ms");
         logScanResult(index, pending, scan, collector);
+    }
+
+    private Scanner newScanner() {
+        Scanner scanner = new Scanner(fileIndexers);
+        if (indexCache != null && !cacheKeysBySourceUri.isEmpty()) {
+            scanner.withIndexCache(indexCache, cacheKeysBySourceUri);
+        }
+        return scanner;
     }
 
     private void logScanResult(Index index, Collection<InputSource> sources, ScanResult scan,
