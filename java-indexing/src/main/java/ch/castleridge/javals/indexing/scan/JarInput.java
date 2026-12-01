@@ -11,6 +11,7 @@
 package ch.castleridge.javals.indexing.scan;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
@@ -18,7 +19,14 @@ import java.util.jar.JarFile;
 
 import ch.castleridge.javals.indexing.FileIndexerRegistry;
 
-/** A single {@code .jar} file. */
+/**
+ * A single {@code .jar} file.
+ *
+ * <p>Enumeration runs on the caller (scanner driver) thread. Entry inflation
+ * is deferred to {@link ResourceSink.BytesProvider#get()} so the fork-join
+ * pool can decompress in parallel with class indexing. The returned lease is
+ * the open {@link JarFile}; close it only after all providers have finished.
+ */
 public record JarInput(Path jar, ScanCollector collector) implements InputSource {
 
     public JarInput(Path jar) {
@@ -26,8 +34,9 @@ public record JarInput(Path jar, ScanCollector collector) implements InputSource
     }
 
     @Override
-    public void walk(ResourceSink sink) {
-        try (JarFile jf = new JarFile(jar.toFile())) {
+    public AutoCloseable walk(ResourceSink sink) throws IOException {
+        JarFile jf = new JarFile(jar.toFile());
+        try {
             Enumeration<JarEntry> entries = jf.entries();
             while (entries.hasMoreElements()) {
                 JarEntry e = entries.nextElement();
@@ -36,27 +45,41 @@ public record JarInput(Path jar, ScanCollector collector) implements InputSource
                 String simple = simpleName(name);
                 if (isIndexable(simple)) {
                     recordStats(simple, e.getSize());
-                    // Read bytes eagerly: the sink typically hands the bytes supplier
-                    // to an async task, and by the time the task runs the
-                    // try-with-resources below would have closed the JarFile.
-                    try {
-                        byte[] bytes = jf.getInputStream(e).readAllBytes();
-                        if (collector != null
-                                && FileIndexerRegistry.EXT_CLASS.equals(
-                                        FileIndexerRegistry.extensionOf(simple))
-                                && e.getSize() < 0) {
-                            collector.addClassFileBytes(bytes.length);
-                        }
-                        sink.accept(name, simple, () -> bytes);
-                    } catch (IOException ioe) {
-                        System.err.println("Skipping unreadable jar entry " + jar + "!/" + name
-                                + ": " + ioe.getClass().getSimpleName() + ": " + ioe.getMessage());
-                    }
+                    // Capture the entry name only: JarEntry objects from the
+                    // enumeration are not safe to hand to worker threads.
+                    String entryName = name;
+                    sink.accept(entryName, simple, () -> readEntry(jf, entryName));
                 }
             }
+            return jf;
         } catch (IOException | RuntimeException ex) {
-            System.err.println("Skipping non-readable jar " + jar + ": "
-                    + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            try {
+                jf.close();
+            } catch (IOException suppressed) {
+                ex.addSuppressed(suppressed);
+            }
+            if (ex instanceof IOException ioe) {
+                throw ioe;
+            }
+            throw ex;
+        }
+    }
+
+    /**
+     * Opens a stream under the ZipFile monitor, then inflates outside the lock
+     * so concurrent workers can decompress in parallel.
+     */
+    static byte[] readEntry(JarFile jf, String entryName) throws IOException {
+        InputStream in;
+        synchronized (jf) {
+            JarEntry e = jf.getJarEntry(entryName);
+            if (e == null) {
+                throw new IOException("missing jar entry: " + entryName);
+            }
+            in = jf.getInputStream(e);
+        }
+        try (in) {
+            return in.readAllBytes();
         }
     }
 

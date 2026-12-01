@@ -52,7 +52,9 @@ public final class JrtInput implements InputSource {
     }
 
     @Override
-    public void walk(ResourceSink sink) {
+    public AutoCloseable walk(ResourceSink sink) throws IOException {
+        // Eager byte reads: the jrt FileSystem is closed when this method
+        // returns, so BytesProviders cannot reopen paths later.
         try (FileSystem fs = FileSystems.newFileSystem(
                 URI.create("jrt:/"),
                 Map.of("java.home", javaHome.toString()))) {
@@ -62,9 +64,8 @@ public final class JrtInput implements InputSource {
                     walkModule(modulesRoot, mod, sink);
                 }
             }
-        } catch (IOException e) {
-            throw new RuntimeException("Failed opening jrt:/ for " + javaHome, e);
         }
+        return InputSource.NO_LEASE;
     }
 
     @Override

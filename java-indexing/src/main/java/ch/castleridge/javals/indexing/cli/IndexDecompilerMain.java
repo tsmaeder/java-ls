@@ -38,6 +38,7 @@ import ch.castleridge.javals.indexing.scan.JarInput;
 import ch.castleridge.javals.indexing.scan.JrtInput;
 import ch.castleridge.javals.indexing.scan.ScanResult;
 import ch.castleridge.javals.indexing.scan.Scanner;
+import ch.castleridge.javals.indexing.source.SourceIndexer;
 
 /**
  * Minimal CLI driver around {@link Scanner}. Accepted tokens:
@@ -48,6 +49,7 @@ import ch.castleridge.javals.indexing.scan.Scanner;
  *   --jrt [module]                 index jrt:/ (every module if no name is given)
  *   --mbt &lt;path&gt;                    read an mbt.json file and index every source/class/jar/jdk it references
  *   --identifier-index bloom|inverted
+ *   --source-indexer javac|ecj|turbine
  *   --json-out &lt;path&gt;               write machine-readable stats JSON
  *   --code-root &lt;path&gt;              workspace root used for sourceBytes / javaFileCount
  * </pre>
@@ -57,6 +59,8 @@ public final class IndexDecompilerMain {
     private record CliOptions(
             List<InputSource> sources,
             IdentifierIndexKind identifierKind,
+            String sourceIndexerName,
+            SourceIndexer sourceIndexer,
             Path jsonOut,
             Path codeRoot,
             Path mbtPath) {}
@@ -65,7 +69,8 @@ public final class IndexDecompilerMain {
         CliOptions options = parseArgs(args);
         if (options.sources().isEmpty()) {
             System.err.println("Usage: --dir <path> | --jar <path> | --jrt [module] | --mbt <mbt.json>"
-                    + " [--identifier-index bloom|inverted] [--json-out <path>] [--code-root <path>]");
+                    + " [--identifier-index bloom|inverted] [--source-indexer javac|ecj|turbine]"
+                    + " [--json-out <path>] [--code-root <path>]");
             System.exit(2);
         }
 
@@ -73,7 +78,7 @@ public final class IndexDecompilerMain {
         long baselineBytes = sampleUsedHeapBytes();
 
         InMemoryIndex index = new InMemoryIndex(options.identifierKind());
-        Scanner scanner = new Scanner();
+        Scanner scanner = new Scanner(options.sourceIndexer());
         ScanResult scan = scanner.scan(options.sources(), index);
         List<Throwable> failures = scan.failures();
 
@@ -83,6 +88,7 @@ public final class IndexDecompilerMain {
         int types = index.size();
         int entries = index.entryCount();
 
+        System.out.println("Source indexer: " + options.sourceIndexerName());
         System.out.println("Identifier index: " + options.identifierKind());
         System.out.println("Indexed types: " + types);
         System.out.println("Indexed entries: " + entries);
@@ -202,7 +208,8 @@ public final class IndexDecompilerMain {
             int failureCount) throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append('{');
-        appendJson(sb, "identifierKind", options.identifierKind().name().toLowerCase(Locale.ROOT), true);
+        appendJson(sb, "sourceIndexer", options.sourceIndexerName(), true);
+        appendJson(sb, "identifierKind", options.identifierKind().name().toLowerCase(Locale.ROOT), false);
         appendJson(sb, "codeRoot", codeRoot == null ? null : codeRoot.toString(), false);
         appendJson(sb, "mbtPath", options.mbtPath() == null ? null : options.mbtPath().toString(), false);
         appendJson(sb, "javaFileCount", codeStats.javaFileCount(), false);
@@ -296,6 +303,7 @@ public final class IndexDecompilerMain {
     private static CliOptions parseArgs(String[] args) {
         List<InputSource> sources = new ArrayList<>();
         IdentifierIndexKind kind = IdentifierIndexKind.BLOOM;
+        String sourceIndexerName = "javac";
         Path jsonOut = null;
         Path codeRoot = null;
         Path mbtPath = null;
@@ -332,6 +340,13 @@ public final class IndexDecompilerMain {
                         fail("--identifier-index must be bloom or inverted");
                     }
                 }
+                case "--source-indexer" -> {
+                    if (i + 1 >= args.length) fail("--source-indexer requires javac|ecj|turbine");
+                    sourceIndexerName = args[++i].trim().toLowerCase(Locale.ROOT);
+                    if (!Set.of("javac", "ecj", "turbine").contains(sourceIndexerName)) {
+                        fail("--source-indexer must be javac, ecj, or turbine");
+                    }
+                }
                 case "--json-out" -> {
                     if (i + 1 >= args.length) fail("--json-out requires a path");
                     jsonOut = Path.of(args[++i]);
@@ -344,7 +359,14 @@ public final class IndexDecompilerMain {
             }
             i++;
         }
-        return new CliOptions(sources, kind, jsonOut, codeRoot, mbtPath);
+        return new CliOptions(
+                sources,
+                kind,
+                sourceIndexerName,
+                SourceIndexer.of(sourceIndexerName),
+                jsonOut,
+                codeRoot,
+                mbtPath);
     }
 
     /**

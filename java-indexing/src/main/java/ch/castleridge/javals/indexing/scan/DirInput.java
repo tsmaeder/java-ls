@@ -27,24 +27,23 @@ public record DirInput(Path root, ScanCollector collector) implements InputSourc
     }
 
     @Override
-    public void walk(ResourceSink sink) {
-        if (!Files.exists(root)) return;
-        try {
-            Files.walkFileTree(root, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    String name = file.getFileName().toString();
-                    if (isIndexable(name)) {
-                        String relativePath = root.relativize(file).toString().replace('\\', '/');
-                        recordStats(name, attrs.size());
-                        sink.accept(relativePath, name, () -> Files.readAllBytes(file));
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            throw new RuntimeException("Failed walking " + root, e);
+    public AutoCloseable walk(ResourceSink sink) throws IOException {
+        if (!Files.exists(root)) {
+            return InputSource.NO_LEASE;
         }
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                String name = file.getFileName().toString();
+                if (isIndexable(name)) {
+                    String relativePath = root.relativize(file).toString().replace('\\', '/');
+                    recordStats(name, attrs.size());
+                    sink.accept(relativePath, name, () -> Files.readAllBytes(file));
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return InputSource.NO_LEASE;
     }
 
     private void recordStats(String name, long size) {

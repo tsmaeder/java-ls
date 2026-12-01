@@ -10,6 +10,8 @@
  */
 package ch.castleridge.javals.indexing.scan;
 
+import java.io.IOException;
+
 /**
  * Something the scanner can pull declarations from. Three shapes:
  * a filesystem tree, a jar file, or a subset of the JRT image.
@@ -24,10 +26,22 @@ package ch.castleridge.javals.indexing.scan;
  * <p>Walkers emit paths relative to this source (jar entry names, paths under
  * a directory root, paths inside the jrt filesystem). Full resource URIs are
  * resolved later via {@link ch.castleridge.javals.indexing.model.ResourceUris}.
+ *
+ * <p>{@link #walk(ResourceSink)} may hand out {@link ResourceSink.BytesProvider}s
+ * that are invoked asynchronously after the walk returns. Close the returned
+ * lease only after those providers have finished (see {@link Scanner}).
  */
 public sealed interface InputSource permits DirInput, JarInput, JrtInput {
 
-    void walk(ResourceSink sink);
+    /** No-op lease for walkers that do not retain resources across async reads. */
+    AutoCloseable NO_LEASE = () -> {};
+
+    /**
+     * Walks every indexable resource in this source, calling {@code sink} once
+     * per resource. The returned lease must stay open until every accepted
+     * {@link ResourceSink.BytesProvider#get()} has completed.
+     */
+    AutoCloseable walk(ResourceSink sink) throws IOException;
 
     /**
      * URI identifying this source as a whole (the jar file, the directory

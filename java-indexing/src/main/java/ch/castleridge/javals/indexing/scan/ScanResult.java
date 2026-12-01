@@ -24,8 +24,10 @@ import java.util.Map;
  * wall-clock times; {@link #elapsedMs()} is the end-to-end scan duration.
  *
  * <p>{@link #indexWorkMsByExtension()} is the sum of per-file
- * {@code indexOne} task time by extension. Under parallel indexing these
- * values can exceed the corresponding wall-clock phase times.
+ * worker-task time by extension (including deferred jar inflation in
+ * {@link ResourceSink.BytesProvider#get()} before {@code indexOne}).
+ * Under parallel indexing these values can exceed the corresponding
+ * wall-clock phase times.
  *
  * @param failures                 per-file / per-source errors collected during the scan
  * @param jdkMs                    wall-clock ms spent indexing JRT / JDK inputs

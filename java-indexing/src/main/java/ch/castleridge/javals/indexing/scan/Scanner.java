@@ -278,42 +278,51 @@ public final class Scanner {
         Index temp = into.newEmpty();
         List<ForkJoinTask<?>> indexTasks = new ArrayList<>();
         AtomicInteger filesInSource = new AtomicInteger();
+        AutoCloseable walkLease = InputSource.NO_LEASE;
         try {
-            src.walk((relativePath, fileName, bytes) -> {
-                ForkJoinTask<?> task = pool.submit(() -> {
-                    long t0 = System.nanoTime();
-                    try {
-                        indexers.indexOne(relativePath, srcUri, fileName, bytes.get(), temp);
-                        int n = filesInSource.incrementAndGet();
-                        if (progress != null) {
-                            progress.onFileIndexed(srcUri, slot.index(), slot.total(), n);
-                        }
-                    } catch (Throwable t) {
-                        failures.add(t);
-                    } finally {
-                        String ext = FileIndexerRegistry.extensionOf(fileName);
-                        if (!ext.isEmpty()) {
-                            indexWorkNanos.computeIfAbsent(ext, k -> new AtomicLong())
-                                    .addAndGet(System.nanoTime() - t0);
-                        }
-                    }
-                });
-                indexTasks.add(task);
-            });
-        } catch (Throwable t) {
-            System.err.println("Skipping unreadable source " + srcUri + ": "
-                    + t.getClass().getSimpleName() + ": " + t.getMessage());
-            failures.add(t);
-            return;
-        }
-        for (ForkJoinTask<?> task : indexTasks) {
             try {
-                task.get();
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                failures.add(ie);
-            } catch (ExecutionException ee) {
-                failures.add(ee.getCause() == null ? ee : ee.getCause());
+                walkLease = src.walk((relativePath, fileName, bytes) -> {
+                    ForkJoinTask<?> task = pool.submit(() -> {
+                        long t0 = System.nanoTime();
+                        try {
+                            // bytes.get() may inflate jar entries on this worker thread.
+                            indexers.indexOne(relativePath, srcUri, fileName, bytes.get(), temp);
+                            int n = filesInSource.incrementAndGet();
+                            if (progress != null) {
+                                progress.onFileIndexed(srcUri, slot.index(), slot.total(), n);
+                            }
+                        } catch (Throwable t) {
+                            failures.add(t);
+                        } finally {
+                            String ext = FileIndexerRegistry.extensionOf(fileName);
+                            if (!ext.isEmpty()) {
+                                indexWorkNanos.computeIfAbsent(ext, k -> new AtomicLong())
+                                        .addAndGet(System.nanoTime() - t0);
+                            }
+                        }
+                    });
+                    indexTasks.add(task);
+                });
+            } catch (Throwable t) {
+                System.err.println("Skipping unreadable source " + srcUri + ": "
+                        + t.getClass().getSimpleName() + ": " + t.getMessage());
+                failures.add(t);
+            }
+            for (ForkJoinTask<?> task : indexTasks) {
+                try {
+                    task.get();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    failures.add(ie);
+                } catch (ExecutionException ee) {
+                    failures.add(ee.getCause() == null ? ee : ee.getCause());
+                }
+            }
+        } finally {
+            try {
+                walkLease.close();
+            } catch (Exception closeEx) {
+                failures.add(closeEx);
             }
         }
         into.addAll(temp);
