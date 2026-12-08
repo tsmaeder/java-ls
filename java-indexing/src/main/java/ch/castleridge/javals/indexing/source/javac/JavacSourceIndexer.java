@@ -10,8 +10,6 @@
  */
 package ch.castleridge.javals.indexing.source.javac;
 
-import java.io.IOException;
-import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -21,10 +19,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
-import javax.tools.JavaCompiler;
-import javax.tools.JavaFileObject;
-import javax.tools.ToolProvider;
 
 import org.objectweb.asm.Opcodes;
 
@@ -50,11 +44,9 @@ import com.sun.source.tree.TypeParameterTree;
 import com.sun.source.tree.UnaryTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.tree.WildcardTree;
-import com.sun.source.util.JavacTask;
 import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.tree.JCTree;
 
-import ch.castleridge.javals.indexing.index.InMemorySource;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.source.SameTypeConstantFolder;
 import ch.castleridge.javals.indexing.model.AccessVisibility;
@@ -98,41 +90,32 @@ public final class JavacSourceIndexer {
 
     public static final ch.castleridge.javals.indexing.source.SourceIndexer INSTANCE = JavacSourceIndexer::index;
 
-    /**
-     * Parsing needs no classpath, and every task must be kept away from the
-     * server's own one: {@code BasicJavacTask.initPlugins} runs a
-     * {@link java.util.ServiceLoader} lookup through a fresh
-     * {@code URLClassLoader} over {@code CLASS_PATH}, which re-opens and
-     * re-parses the manifest of every classpath jar once per indexed file.
-     */
-    private static final List<String> PARSE_ONLY_OPTIONS = List.of("-proc:none", "-classpath", "");
-
     private JavacSourceIndexer() {}
 
     public static void index(String resourcePath, String sourceUri, CharSequence content, Index into) {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         String resourceUriStr = ResourceUris.resolve(sourceUri, resourcePath);
-        URI resourceUri = resourceUriStr == null ? null : URI.create(resourceUriStr);
-        JavaFileObject input = new InMemorySource(resourceUri, content);
-        JavacTask task = (JavacTask) compiler.getTask(
-                null, null, d -> {}, PARSE_ONLY_OPTIONS, List.of(), List.of(input));
         String sourceUriStr = sourceUri;
+        CompilationUnitTree cu;
         try {
-            for (CompilationUnitTree cu : task.parse()) {
-                indexCompilationUnit(resourcePath, sourceUriStr, cu, into);
-                if (resourceUriStr != null) {
-                    try {
-                        into.registerIdentifiers(sourceUriStr, resourcePath, IdentifierCollector.collect(cu));
-                    } catch (RuntimeException | StackOverflowError e) {
-                        System.err.println("Failed to collect identifiers for " + resourceUriStr
-                                + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
-                        e.printStackTrace();
-                    }
-                }
+            cu = JavacParseSession.current().parse(content);
+        } catch (RuntimeException | StackOverflowError e) {
+            System.err.println("Failed to parse " + (resourceUriStr != null ? resourceUriStr : resourcePath)
+                    + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            e.printStackTrace();
+            return;
+        }
+        if (cu == null) {
+            return;
+        }
+        indexCompilationUnit(resourcePath, sourceUriStr, cu, into);
+        if (resourceUriStr != null) {
+            try {
+                into.registerIdentifiers(sourceUriStr, resourcePath, IdentifierCollector.collect(cu));
+            } catch (RuntimeException | StackOverflowError e) {
+                System.err.println("Failed to collect identifiers for " + resourceUriStr
+                        + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                e.printStackTrace();
             }
-        } catch (IOException e) {
-            // Parsing never actually does I/O beyond our in-memory source; treat
-            // as empty input and move on.
         }
     }
 
