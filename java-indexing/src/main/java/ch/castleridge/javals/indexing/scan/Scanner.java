@@ -268,7 +268,7 @@ public final class Scanner {
                 IdentifierIndexKind kind = identifierKindOf(into);
                 if (indexCache.tryLoadInto(cacheKey, fp, srcUri, kind, into)) {
                     if (progress != null) {
-                        progress.onFileIndexed(srcUri, slot.index(), slot.total(), 1);
+                        progress.onCacheHit(srcUri, slot.index(), slot.total());
                     }
                     return;
                 }

@@ -270,6 +270,21 @@ final class InitializationOptions {
     }
 
     /**
+     * Whether to use the on-disk index cache for external jars / JDK modules.
+     * Absent or non-boolean values yield {@code true}.
+     */
+    static boolean indexCache(InitializeParams params) {
+        return indexCache(optionsObject(params));
+    }
+
+    static boolean indexCache(Object optionsRoot) {
+        if (!hasProperty(optionsRoot, "indexCache")) {
+            return true;
+        }
+        return readBoolean(getProperty(optionsRoot, "indexCache"), true);
+    }
+
+    /**
      * Identifier store used for candidate lookup ({@code bloom} or {@code inverted}).
      * Absent / blank / unknown values yield {@link IdentifierIndexKind#BLOOM}.
      */

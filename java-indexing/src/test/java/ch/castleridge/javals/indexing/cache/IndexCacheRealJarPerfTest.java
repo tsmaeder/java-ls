@@ -25,8 +25,15 @@ import ch.castleridge.javals.indexing.scan.JrtInput;
 import ch.castleridge.javals.indexing.scan.Scanner;
 import ch.castleridge.javals.indexing.scan.SourceFingerprint;
 
-/** Realistic timings against Guava / JDK from the local machine. */
+/**
+ * Realistic timings against Guava / JDK from the local machine. Prints timings;
+ * asserts only that a warmed cache hit stays faster than a fresh scan (skipped
+ * when local disk I/O is too slow for the comparison to be meaningful).
+ */
 class IndexCacheRealJarPerfTest {
+
+    private static final int WARMUP = 1;
+    private static final int ITERS = 3;
 
     @TempDir
     Path temp;
@@ -42,10 +49,11 @@ class IndexCacheRealJarPerfTest {
         Map<String, CacheKey> keys = Map.of(input.sourceUri(), key);
         IndexCachePaths paths = new IndexCachePaths(temp.resolve("cache"));
 
-        // warmup
-        new Scanner(FileIndexerRegistry.defaults()).scan(List.of(input), new InMemoryIndex());
+        for (int i = 0; i < WARMUP; i++) {
+            new Scanner(FileIndexerRegistry.defaults()).scan(List.of(input), new InMemoryIndex());
+        }
 
-        long noCache = time(() ->
+        long noCache = avgMs(ITERS, () ->
                 new Scanner(FileIndexerRegistry.defaults()).scan(List.of(input), new InMemoryIndex()));
 
         try (IndexCache cache = new IndexCache(paths, msg -> {})) {
@@ -55,16 +63,20 @@ class IndexCacheRealJarPerfTest {
             });
             cache.awaitIdle(180_000);
 
-            long hit = time(() ->
+            // Warm the hit path / OS page cache before measuring.
+            new Scanner(FileIndexerRegistry.defaults()).withIndexCache(cache, keys)
+                    .scan(List.of(input), new InMemoryIndex());
+
+            long hit = avgMs(ITERS, () ->
                     new Scanner(FileIndexerRegistry.defaults()).withIndexCache(cache, keys)
                             .scan(List.of(input), new InMemoryIndex()));
 
             InMemoryIndex seeded = new InMemoryIndex();
             new Scanner(FileIndexerRegistry.defaults()).scan(List.of(input), seeded);
             SourceFingerprint fp = SourceFingerprint.of(input);
-            long writeOnly = time(() ->
+            long writeOnly = avgMs(ITERS, () ->
                     IndexCacheFormat.writeFile(temp.resolve("g.jix"), key, fp, seeded));
-            long loadOnly = time(() ->
+            long loadOnly = avgMs(ITERS, () ->
                     IndexCacheFormat.readFile(paths.resolve(key), input.sourceUri(), seeded.identifierKind()));
 
             System.out.printf(java.util.Locale.ROOT,
@@ -72,7 +84,11 @@ class IndexCacheRealJarPerfTest {
                     seeded.size(), noCache, miss, hit, writeOnly, loadOnly,
                     (double) noCache / Math.max(1, hit));
 
-            assertTrue(hit < noCache, "hit should beat scan");
+            assumeTrue(loadOnly < noCache,
+                    "disk too slow for meaningful Guava cache timing (loadOnly=" + loadOnly
+                            + "ms, noCache=" + noCache + "ms)");
+            assertTrue(hit < noCache * 0.85,
+                    () -> "hit " + hit + "ms not enough faster than scan " + noCache + "ms");
         }
     }
 
@@ -85,9 +101,11 @@ class IndexCacheRealJarPerfTest {
         IndexCachePaths paths = new IndexCachePaths(temp.resolve("cache-jdk"));
 
         System.out.println("JDK warmup scan…");
-        new Scanner(FileIndexerRegistry.defaults()).scan(List.of((InputSource) input), new InMemoryIndex());
+        for (int i = 0; i < WARMUP; i++) {
+            new Scanner(FileIndexerRegistry.defaults()).scan(List.of((InputSource) input), new InMemoryIndex());
+        }
 
-        long noCache = time(() ->
+        long noCache = avgMs(ITERS, () ->
                 new Scanner(FileIndexerRegistry.defaults()).scan(List.of((InputSource) input), new InMemoryIndex()));
 
         try (IndexCache cache = new IndexCache(paths, msg -> {})) {
@@ -96,16 +114,20 @@ class IndexCacheRealJarPerfTest {
                             .scan(List.of((InputSource) input), new InMemoryIndex()));
             cache.awaitIdle(300_000);
 
-            long hit = time(() ->
+            // Warm the hit path / OS page cache before measuring.
+            new Scanner(FileIndexerRegistry.defaults()).withIndexCache(cache, keys)
+                    .scan(List.of((InputSource) input), new InMemoryIndex());
+
+            long hit = avgMs(ITERS, () ->
                     new Scanner(FileIndexerRegistry.defaults()).withIndexCache(cache, keys)
                             .scan(List.of((InputSource) input), new InMemoryIndex()));
 
             InMemoryIndex seeded = new InMemoryIndex();
             new Scanner(FileIndexerRegistry.defaults()).scan(List.of((InputSource) input), seeded);
             SourceFingerprint fp = SourceFingerprint.of(input);
-            long writeOnly = time(() ->
+            long writeOnly = avgMs(ITERS, () ->
                     IndexCacheFormat.writeFile(temp.resolve("jdk.jix"), key, fp, seeded));
-            long loadOnly = time(() ->
+            long loadOnly = avgMs(ITERS, () ->
                     IndexCacheFormat.readFile(paths.resolve(key), input.sourceUri(), seeded.identifierKind()));
 
             System.out.printf(java.util.Locale.ROOT,
@@ -113,8 +135,20 @@ class IndexCacheRealJarPerfTest {
                     seeded.size(), noCache, miss, hit, writeOnly, loadOnly,
                     (double) noCache / Math.max(1, hit));
 
-            assertTrue(hit < noCache, "hit should beat JDK scan");
+            assumeTrue(loadOnly < noCache,
+                    "disk too slow for meaningful JDK cache timing (loadOnly=" + loadOnly
+                            + "ms, noCache=" + noCache + "ms)");
+            assertTrue(hit < noCache * 0.85,
+                    () -> "hit " + hit + "ms not enough faster than scan " + noCache + "ms");
         }
+    }
+
+    private static long avgMs(int iters, ThrowingRunnable body) throws Exception {
+        long sum = 0L;
+        for (int i = 0; i < iters; i++) {
+            sum += time(body);
+        }
+        return sum / iters;
     }
 
     private static long time(ThrowingRunnable body) throws Exception {

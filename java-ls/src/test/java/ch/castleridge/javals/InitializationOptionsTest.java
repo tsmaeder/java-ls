@@ -276,6 +276,23 @@ class InitializationOptionsTest {
     }
 
     @Test
+    void indexCacheDefaultsAndReadsConfig() {
+        assertTrue(InitializationOptions.indexCache(new InitializeParams()));
+        assertTrue(InitializationOptions.indexCache(Map.of()));
+        assertTrue(InitializationOptions.indexCache(Map.of("indexCache", true)));
+        assertFalse(InitializationOptions.indexCache(Map.of("indexCache", false)));
+        assertTrue(InitializationOptions.indexCache(Map.of("indexCache", "true")));
+        assertFalse(InitializationOptions.indexCache(Map.of("indexCache", "false")));
+        assertTrue(InitializationOptions.indexCache(Map.of("indexCache", "nope")));
+
+        JsonObject json = new JsonObject();
+        json.addProperty("indexCache", false);
+        InitializeParams params = new InitializeParams();
+        params.setInitializationOptions(json);
+        assertFalse(InitializationOptions.indexCache(params));
+    }
+
+    @Test
     void importerScriptsReadsMapAndJsonObject() {
         assertTrue(InitializationOptions.importerScripts(Map.of()).isEmpty());
 

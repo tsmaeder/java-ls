@@ -21,4 +21,14 @@ public interface ScanProgressListener {
      * @param filesInSource number of files indexed so far in this source
      */
     void onFileIndexed(String sourceUri, int sourceIndex, int sourceCount, int filesInSource);
+
+    /**
+     * Fired once when an external source (jar / JDK) is loaded from the on-disk
+     * index cache instead of being walked and re-indexed.
+     *
+     * @param sourceUri   {@link InputSource#sourceUri()} of the cached source
+     * @param sourceIndex 1-based ordinal of that source among all sources in the scan
+     * @param sourceCount total number of input sources in the scan
+     */
+    default void onCacheHit(String sourceUri, int sourceIndex, int sourceCount) {}
 }

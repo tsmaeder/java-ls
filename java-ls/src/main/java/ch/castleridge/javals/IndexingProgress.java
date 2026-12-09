@@ -19,13 +19,15 @@ import org.eclipse.lsp4j.WorkDoneProgressReport;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 import org.eclipse.lsp4j.services.LanguageClient;
 
+import ch.castleridge.javals.indexing.scan.ScanProgressListener;
+
 /**
  * Reports non-cancellable LSP {@code $/progress} workDoneProgress for the
  * initial workspace index scan. Creates a server-owned token via
  * {@code window/workDoneProgress/create} when the client supports it.
  * No-ops otherwise.
  */
-final class IndexingProgress {
+final class IndexingProgress implements ScanProgressListener {
 
     static final int PROGRESS_EVERY = 100;
     private static final long CREATE_TIMEOUT_SECONDS = 5;
@@ -77,6 +79,11 @@ final class IndexingProgress {
      * Report every {@link #PROGRESS_EVERY} files within a source.
      * Message format: {@code <sourceUri> (<n> of <m>)<filesInSource>}.
      */
+    @Override
+    public void onFileIndexed(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
+        fileIndexed(sourceUri, sourceIndex, sourceCount, filesInSource);
+    }
+
     void fileIndexed(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
         if (token == null || client == null) {
             return;
@@ -87,6 +94,24 @@ final class IndexingProgress {
         WorkDoneProgressReport report = new WorkDoneProgressReport();
         report.setCancellable(false);
         report.setMessage(message(sourceUri, sourceIndex, sourceCount, filesInSource));
+        if (sourceCount > 0) {
+            report.setPercentage(Math.min(100, (sourceIndex * 100) / sourceCount));
+        }
+        notify(Either.forLeft(report));
+    }
+
+    /**
+     * Always report a cache hit (one pulse per source). Message format:
+     * {@code (i of n)/cache <uri>}.
+     */
+    @Override
+    public void onCacheHit(String sourceUri, int sourceIndex, int sourceCount) {
+        if (token == null || client == null) {
+            return;
+        }
+        WorkDoneProgressReport report = new WorkDoneProgressReport();
+        report.setCancellable(false);
+        report.setMessage(cacheMessage(sourceUri, sourceIndex, sourceCount));
         if (sourceCount > 0) {
             report.setPercentage(Math.min(100, (sourceIndex * 100) / sourceCount));
         }
@@ -107,6 +132,11 @@ final class IndexingProgress {
     static String message(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
         String uri = sourceUri == null ? "" : sourceUri;
         return " (" + sourceIndex + " of " + sourceCount + ")/"+ filesInSource + " " + uri + " ";
+    }
+
+    static String cacheMessage(String sourceUri, int sourceIndex, int sourceCount) {
+        String uri = sourceUri == null ? "" : sourceUri;
+        return " (" + sourceIndex + " of " + sourceCount + ")/cache " + uri + " ";
     }
 
     private void notify(Either<WorkDoneProgressNotification, Object> value) {

@@ -61,11 +61,31 @@ class IndexingProgressTest {
     }
 
     @Test
+    void reportsCacheHitImmediatelyWithCacheMessage() {
+        RecordingClient client = new RecordingClient();
+        Either<String, Integer> token = Either.forLeft("index-cache");
+        IndexingProgress progress = new IndexingProgress(client, token);
+        progress.begin();
+
+        String uri = "jar:file:///lib/foo.jar!/";
+        progress.onCacheHit(uri, 5, 20);
+        progress.end(null);
+
+        List<WorkDoneProgressReport> reports = client.reports();
+        assertEquals(1, reports.size());
+        assertEquals(IndexingProgress.cacheMessage(uri, 5, 20), reports.get(0).getMessage());
+        assertEquals(" (5 of 20)/cache jar:file:///lib/foo.jar!/ ", reports.get(0).getMessage());
+        assertEquals(25, reports.get(0).getPercentage());
+        assertFalse(Boolean.TRUE.equals(reports.get(0).getCancellable()));
+    }
+
+    @Test
     void noopsWithoutToken() {
         RecordingClient client = new RecordingClient();
         IndexingProgress progress = new IndexingProgress(client, null);
         progress.begin();
         progress.fileIndexed("file:///x", 1, 1, 100);
+        progress.onCacheHit("file:///x", 1, 1);
         progress.end(null);
         assertTrue(client.params.isEmpty());
     }

@@ -70,6 +70,7 @@ public final class IndexService {
         return t;
     });
     private final IndexCache indexCache;
+    private volatile boolean indexCacheEnabled = true;
     private volatile SourceIndexer sourceIndexer = SourceIndexer.javac();
     private volatile BytecodeIndexer bytecodeIndexer = BytecodeIndexer.asm();
     private volatile FileIndexerRegistry fileIndexers = FileIndexerRegistry.defaults();
@@ -95,6 +96,18 @@ public final class IndexService {
     public void setBytecodeIndexer(BytecodeIndexer bytecodeIndexer) {
         this.bytecodeIndexer = bytecodeIndexer == null ? BytecodeIndexer.asm() : bytecodeIndexer;
         rebuildFileIndexers();
+    }
+
+    /**
+     * Enable or disable the on-disk index cache for external jars / JDK modules.
+     * Default is enabled.
+     */
+    public void setIndexCacheEnabled(boolean enabled) {
+        this.indexCacheEnabled = enabled;
+    }
+
+    boolean indexCacheEnabled() {
+        return indexCacheEnabled;
     }
 
     public void setIdentifierIndexKind(IdentifierIndexKind kind) {
@@ -235,7 +248,7 @@ public final class IndexService {
             ScanCollector collector = findScanCollector(sources);
             try {
                 Scanner scanner = newScanner();
-                scan = scanner.scan(sources, index, progress::fileIndexed);
+                scan = scanner.scan(sources, index, progress);
             } finally {
                 // End before the "Indexed" ready log so awaitIndexReady cannot
                 // return while a late progress end is still in flight.
@@ -345,7 +358,7 @@ public final class IndexService {
         ScanCollector collector = findScanCollector(pending);
         try {
             Scanner scanner = newScanner();
-            scan = scanner.scan(pending, index, progress::fileIndexed);
+            scan = scanner.scan(pending, index, progress);
         } finally {
             progress.end(null);
         }
@@ -358,7 +371,7 @@ public final class IndexService {
 
     private Scanner newScanner() {
         Scanner scanner = new Scanner(fileIndexers);
-        if (indexCache != null && !cacheKeysBySourceUri.isEmpty()) {
+        if (indexCacheEnabled && indexCache != null && !cacheKeysBySourceUri.isEmpty()) {
             scanner.withIndexCache(indexCache, cacheKeysBySourceUri);
         }
         return scanner;

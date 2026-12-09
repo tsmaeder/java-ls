@@ -138,12 +138,15 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                 ch.castleridge.javals.indexing.bytecode.BytecodeIndexer.of(backend.classIndexer()));
         var identifierIndex = InitializationOptions.identifierIndex(params);
         indexService.setIdentifierIndexKind(identifierIndex);
+        boolean indexCache = InitializationOptions.indexCache(params);
+        indexService.setIndexCacheEnabled(indexCache);
         rebindWorkspaceCompiler();
         logMessage(MessageType.Info,
                 "Backend: sourceIndexer=" + backend.sourceIndexer()
                         + ", classIndexer=" + backend.classIndexer()
                         + ", compiler=" + backend.compiler());
         logMessage(MessageType.Info, "Identifier index: " + identifierIndex.name().toLowerCase(Locale.ROOT));
+        logMessage(MessageType.Info, "Index cache: " + (indexCache ? "enabled" : "disabled"));
 
         List<Path> roots = WorkspaceBootstrap.workspaceRoots(params);
         this.workspaceRoots = List.copyOf(roots);
