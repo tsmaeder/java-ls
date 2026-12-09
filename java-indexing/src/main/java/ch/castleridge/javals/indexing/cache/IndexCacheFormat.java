@@ -61,20 +61,33 @@ public final class IndexCacheFormat {
 
     /**
      * Encode a captured {@link CacheWritePayload} to {@code out}. Type blobs
-     * are streaming-reinterned into a file-local string table (no TypeEntry graph).
+     * are written against a file-local string table (no TypeEntry graph).
+     * Process-encoded blobs are reinterned; already-local temp blobs are
+     * reinterned from their captured local table (or written after copying
+     * that table and encoding modules into it).
      */
     public static void write(OutputStream out, CacheKey key, SourceFingerprint fingerprint,
                              CacheWritePayload payload) throws IOException {
         if (key == null || fingerprint == null || payload == null) {
             throw new IllegalArgumentException("key, fingerprint, and payload are required");
         }
-        FileLocalStringTable strings = new FileLocalStringTable();
-        byte[][] processBlobs = payload.processTypeBlobs();
-        List<byte[]> typeBlobs = new ArrayList<>(processBlobs.length);
-        for (byte[] processBlob : processBlobs) {
-            if (processBlob == null) continue;
-            typeBlobs.add(TypeEntryCodec.reintern(
-                    processBlob, StringInterner.PROCESS, strings, null));
+        FileLocalStringTable strings;
+        List<byte[]> typeBlobs = new ArrayList<>();
+        byte[][] sourceBlobs = payload.typeBlobs();
+        if (payload.localStringTable() != null) {
+            strings = FileLocalStringTable.fromStrings(payload.localStringTable());
+            for (byte[] blob : sourceBlobs) {
+                if (blob == null) continue;
+                // Ids already refer to the captured local table; keep as-is.
+                typeBlobs.add(blob);
+            }
+        } else {
+            strings = new FileLocalStringTable();
+            for (byte[] processBlob : sourceBlobs) {
+                if (processBlob == null) continue;
+                typeBlobs.add(TypeEntryCodec.reintern(
+                        processBlob, StringInterner.PROCESS, strings, null));
+            }
         }
         List<byte[]> moduleBlobs = new ArrayList<>(payload.modules().size());
         for (ModuleEntry module : payload.modules()) {

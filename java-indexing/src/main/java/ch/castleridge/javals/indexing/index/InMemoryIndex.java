@@ -19,8 +19,11 @@ import java.util.function.Supplier;
 import ch.castleridge.javals.indexing.identifier.IdentifierIndex;
 import ch.castleridge.javals.indexing.identifier.IdentifierIndexKind;
 import ch.castleridge.javals.indexing.identifier.IdentifierResource;
+import ch.castleridge.javals.indexing.model.LocalStringTable;
 import ch.castleridge.javals.indexing.model.ModuleEntry;
 import ch.castleridge.javals.indexing.model.ResourceUris;
+import ch.castleridge.javals.indexing.model.StringInterner;
+import ch.castleridge.javals.indexing.model.StringTable;
 import ch.castleridge.javals.indexing.model.TypeEntry;
 import ch.castleridge.javals.indexing.model.TypeEntryCodec;
 
@@ -54,14 +57,25 @@ public final class InMemoryIndex implements Index {
     private final DecodedTypeCache decodedCache = new DecodedTypeCache();
     private final IdentifierIndexKind identifierKind;
     private final IdentifierIndex identifiers;
+    /**
+     * String arena for type blobs in this index. Workspace roots use
+     * {@link StringInterner#PROCESS}; per-source temps from {@link #newEmpty()}
+     * use a {@link LocalStringTable} remapped on {@link #addAll}.
+     */
+    private final StringInterner strings;
 
     public InMemoryIndex() {
         this(IdentifierIndexKind.BLOOM);
     }
 
     public InMemoryIndex(IdentifierIndexKind kind) {
+        this(kind, StringInterner.PROCESS);
+    }
+
+    private InMemoryIndex(IdentifierIndexKind kind, StringInterner strings) {
         this.identifierKind = kind == null ? IdentifierIndexKind.BLOOM : kind;
         this.identifiers = IdentifierIndex.create(this.identifierKind);
+        this.strings = strings == null ? StringInterner.PROCESS : strings;
     }
 
     public IdentifierIndexKind identifierKind() {
@@ -70,12 +84,25 @@ public final class InMemoryIndex implements Index {
 
     @Override
     public Index newEmpty() {
-        return new InMemoryIndex(identifierKind);
+        return new InMemoryIndex(identifierKind, new LocalStringTable());
     }
 
     /** Identifier store for heap walks and diagnostics. */
     public IdentifierIndex identifierIndex() {
         return identifiers;
+    }
+
+    /** String arena used by type blobs in this index. */
+    public StringInterner stringInterner() {
+        return strings;
+    }
+
+    /**
+     * Dense id→string table when this index uses a {@link LocalStringTable};
+     * {@code null} when blobs are process-encoded.
+     */
+    public List<String> localStrings() {
+        return strings instanceof LocalStringTable local ? local.strings() : null;
     }
 
     /**
@@ -195,7 +222,7 @@ public final class InMemoryIndex implements Index {
         if (Index.isSkippedJvmName(jvm)) return;
         // Encode outside the lock: parsing already finished; keep the
         // critical section to blob-pointer moves only.
-        byte[] blob = TypeEntryCodec.encode(entry);
+        byte[] blob = TypeEntryCodec.encode(entry, strings);
         String pkg = entry.packageJvm();
         rwLock.writeLock().lock();
         try {
@@ -319,7 +346,8 @@ public final class InMemoryIndex implements Index {
                 mem.forEachIdentifierRegistration((res, names) -> idCopy.register(res.sourceUri(), res.resourcePath(), names));
             }
             List<EncodedType> fromSnap = new ArrayList<>(snapshot.blobs.length);
-            for (byte[] blob : snapshot.blobs) {
+            byte[][] processBlobs = toProcessBlobs(mem, snapshot.blobs());
+            for (byte[] blob : processBlobs) {
                 if (blob == null) continue;
                 String[] identity = TypeEntryCodec.peekIdentity(blob);
                 String jvm = peekJvmOwnerName(blob);
@@ -338,8 +366,8 @@ public final class InMemoryIndex implements Index {
             if (entry == null) continue;
             String jvm = entry.jvmOwnerName();
             if (Index.isSkippedJvmName(jvm)) continue;
-            byte[] blob = TypeEntryCodec.encode(entry);
-            String[] identity = TypeEntryCodec.peekIdentity(blob);
+            byte[] blob = TypeEntryCodec.encode(entry, strings);
+            String[] identity = TypeEntryCodec.peekIdentity(blob, strings);
             prepared.add(new EncodedType(jvm, entry.packageJvm(), blob,
                     identity[0], identity[1]));
         }
@@ -376,14 +404,16 @@ public final class InMemoryIndex implements Index {
             otherIds = IdentifierIndex.create(identifierKind);
             other.forEachIdentifierRegistration((res, names) -> otherIds.register(res.sourceUri(), res.resourcePath(), names));
         }
+        byte[][] processBlobs = toProcessBlobs(other, snapshot.blobs());
 
         rwLock.writeLock().lock();
         try {
-            ensureTypeBlobCapacity(typeCount + snapshot.blobs.length);
+            ensureTypeBlobCapacity(typeCount + processBlobs.length);
             knownPackages.addAll(snapshot.knownPackages());
-            for (byte[] blob : snapshot.blobs) {
+            for (byte[] blob : processBlobs) {
                 if (blob == null) continue;
-                String jvm = peekJvmOwnerName(blob);
+                // Remapped blobs always use the process table, matching this root index.
+                String jvm = TypeEntryCodec.peekJvmOwnerName(blob, StringInterner.PROCESS);
                 if (Index.isSkippedJvmName(jvm)) continue;
                 appendEncodedTypeLocked(jvm, packageOf(jvm), blob);
             }
@@ -393,6 +423,28 @@ public final class InMemoryIndex implements Index {
             rwLock.writeLock().unlock();
         }
         notifyChanged();
+    }
+
+    /**
+     * Remap {@code blobs} into the process {@link StringTable} when
+     * {@code other} used a {@link LocalStringTable}. Process-encoded sources
+     * are returned as-is (shared references).
+     */
+    private static byte[][] toProcessBlobs(InMemoryIndex other, byte[][] blobs) {
+        if (blobs == null || blobs.length == 0) {
+            return blobs == null ? new byte[0][] : blobs;
+        }
+        if (!(other.strings instanceof LocalStringTable local)) {
+            return blobs;
+        }
+        int[] idMap = StringTable.internAll(local.strings());
+        byte[][] out = new byte[blobs.length][];
+        for (int i = 0; i < blobs.length; i++) {
+            byte[] blob = blobs[i];
+            if (blob == null) continue;
+            out[i] = TypeEntryCodec.remapStringIds(blob, idMap, null);
+        }
+        return out;
     }
 
     /**
@@ -411,8 +463,8 @@ public final class InMemoryIndex implements Index {
             if (entry == null) continue;
             String jvm = entry.jvmOwnerName();
             if (Index.isSkippedJvmName(jvm)) continue;
-            byte[] blob = TypeEntryCodec.encode(entry);
-            String[] identity = TypeEntryCodec.peekIdentity(blob);
+            byte[] blob = TypeEntryCodec.encode(entry, strings);
+            String[] identity = TypeEntryCodec.peekIdentity(blob, strings);
             encoded.add(new EncodedType(jvm, entry.packageJvm(), blob,
                     identity[0], identity[1]));
         }
@@ -499,7 +551,7 @@ public final class InMemoryIndex implements Index {
         int id = appendTypeBlobLocked(blob);
         appendId(byJvmName, jvm, id);
         appendId(byPackage, pkg, id);
-        String[] identity = TypeEntryCodec.peekIdentity(blob);
+        String[] identity = TypeEntryCodec.peekIdentity(blob, strings);
         appendId(byResource, resourceKey(identity[0], identity[1]), id);
         registerPackageAncestorsLocked(pkg);
         String resourceUri = ResourceUris.resolve(identity[0], identity[1]);
@@ -628,8 +680,8 @@ public final class InMemoryIndex implements Index {
     }
 
     /** Peek jvmOwnerName from the blob prefix (remove / merge / import paths). */
-    private static String peekJvmOwnerName(byte[] blob) {
-        return TypeEntryCodec.peekJvmOwnerName(blob);
+    private String peekJvmOwnerName(byte[] blob) {
+        return TypeEntryCodec.peekJvmOwnerName(blob, strings);
     }
 
     private static String packageOf(String jvmOwnerName) {
@@ -778,7 +830,7 @@ public final class InMemoryIndex implements Index {
             for (int id = 0; id < typeCount; id++) {
                 byte[] blob = typeBlobs[id];
                 if (blob == null) continue;
-                String[] identity = TypeEntryCodec.peekIdentity(blob);
+                String[] identity = TypeEntryCodec.peekIdentity(blob, strings);
                 if (!filter.test(identity[0], identity[1])) continue;
                 out.add(decode(id));
             }
@@ -809,7 +861,7 @@ public final class InMemoryIndex implements Index {
     private TypeEntry decode(int id) {
         byte[] blob = typeBlobs[id];
         if (blob == null) return null;
-        return decodedCache.get(id, blob);
+        return decodedCache.get(id, blob, strings);
     }
 
     private List<TypeEntry> toList(IntList bucket) {

@@ -121,7 +121,11 @@ public final class TypeEntryCodec {
      * Peek {@code sourceUri} from the blob prefix without decoding the rest.
      */
     public static String peekSourceUri(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
+        return peekSourceUri(blob, StringInterner.PROCESS);
+    }
+
+    public static String peekSourceUri(byte[] blob, StringInterner strings) {
+        Reader r = new Reader(requireBlob(blob), stringsOrProcess(strings));
         return r.readString();
     }
 
@@ -129,7 +133,11 @@ public final class TypeEntryCodec {
      * Peek {@code resourcePath} from the blob prefix without decoding the rest.
      */
     public static String peekResourcePath(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
+        return peekResourcePath(blob, StringInterner.PROCESS);
+    }
+
+    public static String peekResourcePath(byte[] blob, StringInterner strings) {
+        Reader r = new Reader(requireBlob(blob), stringsOrProcess(strings));
         r.readString(); // sourceUri
         return r.readString();
     }
@@ -140,21 +148,33 @@ public final class TypeEntryCodec {
      * when both are needed (single pass over the leading varints).
      */
     public static String[] peekIdentity(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
+        return peekIdentity(blob, StringInterner.PROCESS);
+    }
+
+    public static String[] peekIdentity(byte[] blob, StringInterner strings) {
+        Reader r = new Reader(requireBlob(blob), stringsOrProcess(strings));
         return new String[]{r.readString(), r.readString()};
     }
 
     /**
      * Peek {@code jvmOwnerName} from the blob prefix without decoding the
      * rest. Skips the leading sourceUri/resourcePath uvarint ids (no
-     * {@link StringTable} lookup) and the kind byte.
+     * string-table lookup for those) and the kind byte.
      */
     public static String peekJvmOwnerName(byte[] blob) {
-        Reader r = new Reader(requireBlob(blob), StringInterner.PROCESS);
+        return peekJvmOwnerName(blob, StringInterner.PROCESS);
+    }
+
+    public static String peekJvmOwnerName(byte[] blob, StringInterner strings) {
+        Reader r = new Reader(requireBlob(blob), stringsOrProcess(strings));
         r.skipUnsignedVarInt(); // sourceUri id
         r.skipUnsignedVarInt(); // resourcePath id
         r.readByte();           // kind
         return r.readString();
+    }
+
+    private static StringInterner stringsOrProcess(StringInterner strings) {
+        return strings == null ? StringInterner.PROCESS : strings;
     }
 
     public static TypeEntry decode(byte[] blob) {

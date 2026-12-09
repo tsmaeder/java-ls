@@ -13,6 +13,7 @@ package ch.castleridge.javals.indexing.index;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import ch.castleridge.javals.indexing.model.StringInterner;
 import ch.castleridge.javals.indexing.model.TypeEntry;
 import ch.castleridge.javals.indexing.model.TypeEntryCodec;
 
@@ -59,7 +60,7 @@ final class DecodedTypeCache {
      * miss. {@code blob} must be the canonical encoding stored under
      * {@code id} in the owning index.
      */
-    TypeEntry get(int id, byte[] blob) {
+    TypeEntry get(int id, byte[] blob, StringInterner strings) {
         if (blob == null) return null;
         // Fast path: a hit only needs the (cheap) map lookup under the lock.
         // The access-ordered LRU mutates on read, so the get itself must be
@@ -72,7 +73,7 @@ final class DecodedTypeCache {
         // run in parallel instead of serializing on this monitor. A racing
         // duplicate decode of the same ID is harmless: we keep whichever
         // decoded graph wins the insert and drop the other for GC.
-        TypeEntry decoded = TypeEntryCodec.decode(blob);
+        TypeEntry decoded = TypeEntryCodec.decode(blob, strings);
         synchronized (this) {
             TypeEntry existing = cache.get(id);
             if (existing != null) return existing;

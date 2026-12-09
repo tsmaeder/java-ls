@@ -36,6 +36,7 @@ import ch.castleridge.javals.indexing.scan.DirInput;
 import ch.castleridge.javals.indexing.scan.InputSource;
 import ch.castleridge.javals.indexing.scan.JarInput;
 import ch.castleridge.javals.indexing.scan.JrtInput;
+import ch.castleridge.javals.indexing.model.StringTable;
 import ch.castleridge.javals.indexing.scan.ScanResult;
 import ch.castleridge.javals.indexing.scan.Scanner;
 import ch.castleridge.javals.indexing.source.SourceIndexer;
@@ -96,6 +97,7 @@ public final class IndexDecompilerMain {
         System.out.println("Elapsed: " + scan.elapsedMs() + " ms"
                 + " (jdk: " + scan.jdkMs() + " ms, source files: "
                 + scan.sourceFilesMs() + " ms, jars: " + scan.jarFilesMs() + " ms)");
+        System.out.println(StringTable.formatStats());
         if (!scan.indexWorkMsByExtension().isEmpty()) {
             System.out.println("Index work by extension (summed parallel task ms): "
                     + formatWorkMs(scan.indexWorkMsByExtension()));
