@@ -107,7 +107,9 @@ public final class JavacSourceIndexer {
         if (cu == null) {
             return;
         }
-        indexCompilationUnit(resourcePath, sourceUriStr, cu, into);
+        List<TypeEntry> types = new ArrayList<>();
+        indexCompilationUnit(resourcePath, sourceUriStr, cu, types);
+        into.addAll(types);
         if (resourceUriStr != null) {
             try {
                 into.registerIdentifiers(sourceUriStr, resourcePath, IdentifierCollector.collect(cu));
@@ -119,7 +121,8 @@ public final class JavacSourceIndexer {
         }
     }
 
-    private static void indexCompilationUnit(String uri, String sourceUri, CompilationUnitTree cu, Index into) {
+    private static void indexCompilationUnit(String uri, String sourceUri, CompilationUnitTree cu,
+                                             List<TypeEntry> out) {
         String packageName = cu.getPackageName() == null ? "" : cu.getPackageName().toString();
         String packageJvm = packageName.replace('.', '/');
 
@@ -161,7 +164,7 @@ public final class JavacSourceIndexer {
         Deque<String> enclosing = new ArrayDeque<>();
         for (Tree t : cu.getTypeDecls()) {
             if (t instanceof ClassTree ct) {
-                indexType(uri, sourceUri, ct, packageJvm, enclosing, new HashSet<>(), hints, into);
+                indexType(uri, sourceUri, ct, packageJvm, enclosing, new HashSet<>(), hints, out);
             }
         }
     }
@@ -173,7 +176,7 @@ public final class JavacSourceIndexer {
                                   Deque<String> enclosing,
                                   Set<String> outerTypeParams,
                                   SourceResolutionHints hints,
-                                  Index into) {
+                                  List<TypeEntry> out) {
         String simple = ct.getSimpleName().toString();
         if (simple.isEmpty()) return;
         if (simple.equals("module-info") || simple.equals("package-info")) return;
@@ -296,12 +299,12 @@ public final class JavacSourceIndexer {
                 EmptyArrays.toArray(recordComponents, EmptyArrays.RECORD_COMPONENT),
                 annotationsOf(ct.getModifiers(), localName),
                 hints);
-        into.add(entry);
+        out.add(entry);
 
         enclosing.addLast(localName);
         try {
             for (ClassTree inner : nested) {
-                indexType(uri, sourceUri, inner, packageJvm, enclosing, classTypeParams, hints, into);
+                indexType(uri, sourceUri, inner, packageJvm, enclosing, classTypeParams, hints, out);
             }
         } finally {
             enclosing.removeLast();

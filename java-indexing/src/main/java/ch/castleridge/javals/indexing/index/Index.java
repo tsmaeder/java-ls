@@ -97,6 +97,17 @@ public interface Index {
     void add(TypeEntry entry);
 
     /**
+     * Add every non-null type entry. Default loops {@link #add}; bulk
+     * implementations may encode off-lock and append under one write lock.
+     */
+    default void addAll(Collection<? extends TypeEntry> entries) {
+        if (entries == null || entries.isEmpty()) return;
+        for (TypeEntry entry : entries) {
+            if (entry != null) add(entry);
+        }
+    }
+
+    /**
      * Merge every entry from {@code other} into this index and fire a
      * single change notification. Identifier registrations are merged
      * silently.

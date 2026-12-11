@@ -218,15 +218,29 @@ public final class InMemoryIndex implements Index {
     @Override
     public void add(TypeEntry entry) {
         if (entry == null) return;
-        String jvm = entry.jvmOwnerName();
-        if (Index.isSkippedJvmName(jvm)) return;
+        addAll(List.of(entry));
+    }
+
+    @Override
+    public void addAll(Collection<? extends TypeEntry> entries) {
+        if (entries == null || entries.isEmpty()) return;
         // Encode outside the lock: parsing already finished; keep the
         // critical section to blob-pointer moves only.
-        byte[] blob = TypeEntryCodec.encode(entry, strings);
-        String pkg = entry.packageJvm();
+        List<EncodedType> encoded = new ArrayList<>(entries.size());
+        for (TypeEntry entry : entries) {
+            if (entry == null) continue;
+            String jvm = entry.jvmOwnerName();
+            if (Index.isSkippedJvmName(jvm)) continue;
+            byte[] blob = TypeEntryCodec.encode(entry, strings);
+            encoded.add(new EncodedType(jvm, entry.packageJvm(), blob));
+        }
+        if (encoded.isEmpty()) return;
         rwLock.writeLock().lock();
         try {
-            appendEncodedTypeLocked(jvm, pkg, blob);
+            ensureTypeBlobCapacity(typeCount + encoded.size());
+            for (EncodedType e : encoded) {
+                appendEncodedTypeLocked(e.jvm, e.pkg, e.blob);
+            }
         } finally {
             rwLock.writeLock().unlock();
         }

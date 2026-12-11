@@ -121,4 +121,29 @@ class EcjSourceIndexerSmokeTest {
                 .orElseThrow();
         assertTrue(all.varargs(), "int... should be indexed as a varargs method after parse-only ECJ indexing");
     }
+
+    @Test
+    void dietParseStillIndexesMethodBodyIdentifiers() {
+        Index index = new InMemoryIndex();
+        EcjSourceIndexer.index(
+                RESOURCE_URI,
+                SOURCE_URI,
+                """
+                        package p;
+
+                        public class BodyOnly {
+                            public void run() {
+                                exclusivelyInBody();
+                            }
+                            private void exclusivelyInBody() {}
+                        }
+                        """,
+                index);
+
+        SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/BodyOnly");
+        assertNotNull(type);
+        assertTrue(index.resourcesContaining("exclusivelyInBody").stream().anyMatch(r ->
+                RESOURCE_URI.equals(r.resourceUri()) || RESOURCE_URI.equals(r.resourcePath())),
+                "identifier used only inside a method body must still be indexed under diet parse");
+    }
 }

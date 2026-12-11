@@ -139,14 +139,17 @@ final class EcjSourceIndexerEngine {
         Parser parser = new Parser(problemReporter, true);
         CompilationResult result = new CompilationResult(
                 compilationUnit, 0, 0, options.maxProblemsPerUnit);
-        CompilationUnitDeclaration unit = parser.parse(compilationUnit, result);
+        // Diet parse skips method bodies; identifiers are collected via a lex pass.
+        CompilationUnitDeclaration unit = parser.dietParse(compilationUnit, result);
         if (unit == null) return;
 
-        indexCompilationUnit(resourcePath, sourceUri, unit, into);
+        List<TypeEntry> types = new ArrayList<>();
+        indexCompilationUnit(resourcePath, sourceUri, unit, types);
+        into.addAll(types);
 
         if (resourceUriStr != null) {
             try {
-                into.registerIdentifiers(sourceUri, resourcePath, EcjIdentifierCollector.collect(unit));
+                into.registerIdentifiers(sourceUri, resourcePath, EcjIdentifierCollector.collect(source));
             } catch (RuntimeException | StackOverflowError e) {
                 System.err.println("Failed to collect identifiers for " + resourceUriStr
                         + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -158,7 +161,7 @@ final class EcjSourceIndexerEngine {
     private static void indexCompilationUnit(String uri,
                                              String sourceUri,
                                              CompilationUnitDeclaration unit,
-                                             Index into) {
+                                             List<TypeEntry> out) {
         if (unit.isModuleInfo() || unit.isPackageInfo()) return;
 
         String packageJvm = packageJvmName(unit.currentPackage);
@@ -197,7 +200,7 @@ final class EcjSourceIndexerEngine {
         if (unit.types != null) {
             for (TypeDeclaration td : unit.types) {
                 if (td == null) continue;
-                indexType(uri, sourceUri, td, packageJvm, enclosing, new HashSet<>(), hints, into);
+                indexType(uri, sourceUri, td, packageJvm, enclosing, new HashSet<>(), hints, out);
             }
         }
     }
@@ -209,7 +212,7 @@ final class EcjSourceIndexerEngine {
                                   Deque<String> enclosing,
                                   Set<String> outerTypeParams,
                                   SourceResolutionHints hints,
-                                  Index into) {
+                                  List<TypeEntry> out) {
         if (td.name == null || td.name.length == 0) return;
         String simple = new String(td.name);
         if (simple.equals("module-info") || simple.equals("package-info")) return;
@@ -345,12 +348,12 @@ final class EcjSourceIndexerEngine {
                 EmptyArrays.toArray(recordComponents, EmptyArrays.RECORD_COMPONENT),
                 annotationsOf(td.annotations, localName),
                 hints);
-        into.add(entry);
+        out.add(entry);
 
         enclosing.addLast(localName);
         try {
             for (TypeDeclaration inner : nested) {
-                indexType(uri, sourceUri, inner, packageJvm, enclosing, classTypeParams, hints, into);
+                indexType(uri, sourceUri, inner, packageJvm, enclosing, classTypeParams, hints, out);
             }
         } finally {
             enclosing.removeLast();

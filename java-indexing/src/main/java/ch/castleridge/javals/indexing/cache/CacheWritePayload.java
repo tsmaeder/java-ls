@@ -6,6 +6,8 @@
  */
 package ch.castleridge.javals.indexing.cache;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import ch.castleridge.javals.indexing.identifier.IdentifierIndex;
@@ -36,10 +38,14 @@ public record CacheWritePayload(
             throw new IllegalArgumentException("index");
         }
         List<String> local = index.localStrings();
+        // LocalStringTable uses id 0 = null; List.copyOf rejects null elements.
+        List<String> localCopy = local == null
+                ? null
+                : Collections.unmodifiableList(new ArrayList<>(local));
         return new CacheWritePayload(
                 index.identifierKind(),
                 index.snapshotTypeStore().blobs(),
-                local == null ? null : List.copyOf(local),
+                localCopy,
                 List.copyOf(index.allModules()),
                 index.identifierIndex().copy());
     }
