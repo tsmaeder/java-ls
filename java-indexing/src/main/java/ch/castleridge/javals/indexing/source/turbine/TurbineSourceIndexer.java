@@ -24,7 +24,6 @@ import org.objectweb.asm.Opcodes;
 import com.google.turbine.diag.SourceFile;
 import com.google.turbine.model.Const;
 import com.google.turbine.model.TurbineConstantTypeKind;
-import com.google.turbine.parse.Parser;
 import com.google.turbine.tree.Tree;
 import com.google.turbine.tree.TurbineModifier;
 import com.google.turbine.tree.TurbineOperatorKind;
@@ -52,9 +51,10 @@ import ch.castleridge.javals.indexing.source.SourceIndexer;
 /**
  * A classpath-free source indexer backed by Turbine's parse-only syntax tree.
  *
- * <p>Turbine deliberately skips method bodies while parsing headers. The
- * identifier bloom filter is therefore built by lexing the original source,
- * so references in method bodies are retained.
+ * <p>Turbine deliberately skips method bodies while parsing headers. The full
+ * source is lexed once into a token buffer: that buffer is replayed for diet
+ * parse, and the same tokens supply the identifier index (including names that
+ * appear only inside method bodies).
  */
 public final class TurbineSourceIndexer {
 
@@ -64,17 +64,16 @@ public final class TurbineSourceIndexer {
 
     public static void index(String resourcePath, String sourceUri, CharSequence content, Index into) {
         String source = content.toString();
-        // Turbine skips method bodies while parsing headers; identifiers are
-        // collected via a separate lex pass over the full source.
-        Tree.CompUnit unit = Parser.parse(new SourceFile(resourcePath, source));
+        SourceFile sourceFile = new SourceFile(resourcePath, source);
+        TurbineTokenBuffer tokens = TurbineTokenBuffer.lex(resourcePath, source);
+        Tree.CompUnit unit = TurbineDietParser.parse(tokens.asLexer(sourceFile));
         List<TypeEntry> types = new ArrayList<>();
         indexCompilationUnit(resourcePath, sourceUri, unit, types);
         into.addAll(types);
 
         String resourceUri = ResourceUris.resolve(sourceUri, resourcePath);
         if (resourceUri != null) {
-            into.registerIdentifiers(sourceUri, resourcePath,
-                    TurbineIdentifierCollector.collect(resourcePath, source));
+            into.registerIdentifiers(sourceUri, resourcePath, tokens.identifiers());
         }
     }
 
