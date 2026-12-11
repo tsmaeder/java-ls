@@ -64,8 +64,12 @@ public final class TurbineSourceIndexer {
 
     public static void index(String resourcePath, String sourceUri, CharSequence content, Index into) {
         String source = content.toString();
+        // Turbine skips method bodies while parsing headers; identifiers are
+        // collected via a separate lex pass over the full source.
         Tree.CompUnit unit = Parser.parse(new SourceFile(resourcePath, source));
-        indexCompilationUnit(resourcePath, sourceUri, unit, into);
+        List<TypeEntry> types = new ArrayList<>();
+        indexCompilationUnit(resourcePath, sourceUri, unit, types);
+        into.addAll(types);
 
         String resourceUri = ResourceUris.resolve(sourceUri, resourcePath);
         if (resourceUri != null) {
@@ -75,7 +79,7 @@ public final class TurbineSourceIndexer {
     }
 
     private static void indexCompilationUnit(
-            String resourcePath, String sourceUri, Tree.CompUnit unit, Index into) {
+            String resourcePath, String sourceUri, Tree.CompUnit unit, List<TypeEntry> out) {
         String packageName = unit.pkg()
                 .map(pkg -> joinIdents(pkg.name(), "."))
                 .orElse("");
@@ -110,7 +114,7 @@ public final class TurbineSourceIndexer {
         Deque<String> enclosing = new ArrayDeque<>();
         for (Tree.TyDecl declaration : unit.decls()) {
             indexType(resourcePath, sourceUri, declaration, packageJvm, enclosing,
-                    new HashSet<>(), typeModifierFlags(declaration, null), hints, into);
+                    new HashSet<>(), typeModifierFlags(declaration, null), hints, out);
         }
     }
 
@@ -123,7 +127,7 @@ public final class TurbineSourceIndexer {
             Set<String> outerTypeParams,
             int declarationFlags,
             SourceResolutionHints hints,
-            Index into) {
+            List<TypeEntry> out) {
         String simple = declaration.name().value();
         if (simple.isEmpty() || isMetadataType(simple)) return;
 
@@ -216,13 +220,13 @@ public final class TurbineSourceIndexer {
                 EmptyArrays.toArray(recordComponents, EmptyArrays.RECORD_COMPONENT),
                 annotationsOf(declaration.annos(), localName),
                 hints);
-        into.add(entry);
+        out.add(entry);
 
         enclosing.addLast(localName);
         try {
             for (Tree.TyDecl nested : nestedTypes) {
                 indexType(resourcePath, sourceUri, nested, packageJvm, enclosing,
-                        classTypeParams, typeModifierFlags(nested, declaration), hints, into);
+                        classTypeParams, typeModifierFlags(nested, declaration), hints, out);
             }
         } finally {
             enclosing.removeLast();

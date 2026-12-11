@@ -91,6 +91,31 @@ class TurbineSourceIndexerSmokeTest {
     }
 
     @Test
+    void dietParseStillIndexesMethodBodyIdentifiers() {
+        Index index = new InMemoryIndex();
+        TurbineSourceIndexer.index(
+                RESOURCE_PATH,
+                SOURCE_URI,
+                """
+                        package p;
+
+                        public class BodyOnly {
+                            public void run() {
+                                exclusivelyInBody();
+                            }
+                            private void exclusivelyInBody() {}
+                        }
+                        """,
+                index);
+
+        SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/BodyOnly");
+        assertNotNull(type);
+        assertTrue(index.resourcesContaining("exclusivelyInBody").stream()
+                        .anyMatch(r -> RESOURCE_PATH.equals(r.resourcePath())),
+                "identifier used only inside a method body must still be indexed under diet parse");
+    }
+
+    @Test
     void factorySelectsTurbine() {
         assertSame(TurbineSourceIndexer.INSTANCE, SourceIndexer.turbine());
         assertSame(TurbineSourceIndexer.INSTANCE, SourceIndexer.of("TURBINE"));
