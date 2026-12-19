@@ -92,6 +92,66 @@ class ScannerPhaseOrderTest {
         assertTrue(scan.elapsedMs() >= scan.jdkMs());
     }
 
+    @Test
+    void scanReportsSourceStartAndFinishIncludingSmallDirs(@TempDir Path tempDir) throws Exception {
+        Path srcDir = tempDir.resolve("src");
+        Files.createDirectories(srcDir);
+        Files.writeString(srcDir.resolve("A.java"), "class A {}", StandardCharsets.UTF_8);
+
+        Path jarPath = tempDir.resolve("dep.jar");
+        writeJarEntry(jarPath, "B.java", "class B {}");
+
+        DirInput dir = new DirInput(srcDir);
+        JarInput jar = new JarInput(jarPath);
+        JrtInput jrt = new JrtInput(Path.of(System.getProperty("java.home")));
+
+        SourceIndexer noopSource = (path, uri, content, into) -> { };
+        BytecodeIndexer noopBytecode = (path, uri, bytes, into) -> { };
+        FileIndexerRegistry registry = FileIndexerRegistry.of(noopSource, noopBytecode);
+
+        List<String> started = new ArrayList<>();
+        List<String> finished = new ArrayList<>();
+        ScanProgressListener progress = new ScanProgressListener() {
+            @Override
+            public void onFileIndexed(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {}
+
+            @Override
+            public void onSourceStarted(String sourceUri, int sourceIndex, int sourceCount) {
+                synchronized (started) {
+                    started.add(sourceUri);
+                }
+            }
+
+            @Override
+            public void onSourceFinished(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
+                synchronized (finished) {
+                    finished.add(sourceUri);
+                }
+            }
+        };
+
+        InMemoryIndex index = new InMemoryIndex();
+        ScanResult scan = new Scanner(registry).scan(List.of(jar, dir, jrt), index, progress);
+
+        assertTrue(scan.failures().isEmpty(), () -> scan.failures().toString());
+        List<String> startedSeen;
+        List<String> finishedSeen;
+        synchronized (started) {
+            startedSeen = List.copyOf(started);
+        }
+        synchronized (finished) {
+            finishedSeen = List.copyOf(finished);
+        }
+        assertTrue(startedSeen.contains(jrt.sourceUri()), () -> startedSeen.toString());
+        assertTrue(startedSeen.contains(dir.sourceUri()), () -> startedSeen.toString());
+        assertTrue(startedSeen.contains(jar.sourceUri()), () -> startedSeen.toString());
+        assertTrue(finishedSeen.contains(jrt.sourceUri()), () -> finishedSeen.toString());
+        assertTrue(finishedSeen.contains(dir.sourceUri()), () -> finishedSeen.toString());
+        assertTrue(finishedSeen.contains(jar.sourceUri()), () -> finishedSeen.toString());
+        assertEquals(3, startedSeen.size());
+        assertEquals(3, finishedSeen.size());
+    }
+
     private static List<String> uris(List<Scanner.SourceSlot> slots) {
         return slots.stream().map(s -> s.source().sourceUri()).toList();
     }

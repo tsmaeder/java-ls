@@ -136,10 +136,12 @@ final class EcjSourceIndexerEngine {
                 DefaultErrorHandlingPolicies.ignoreAllProblems(),
                 options,
                 new DefaultProblemFactory());
+        EcjTokenBuffer tokens = EcjTokenBuffer.lex(source);
         Parser parser = new Parser(problemReporter, true);
+        parser.scanner = tokens.newReplayScanner();
         CompilationResult result = new CompilationResult(
                 compilationUnit, 0, 0, options.maxProblemsPerUnit);
-        // Diet parse skips method bodies; identifiers are collected via a lex pass.
+        // Diet parse replays the buffered token stream; identifiers come from the same lex.
         CompilationUnitDeclaration unit = parser.dietParse(compilationUnit, result);
         if (unit == null) return;
 
@@ -148,13 +150,7 @@ final class EcjSourceIndexerEngine {
         into.addAll(types);
 
         if (resourceUriStr != null) {
-            try {
-                into.registerIdentifiers(sourceUri, resourcePath, EcjIdentifierCollector.collect(source));
-            } catch (RuntimeException | StackOverflowError e) {
-                System.err.println("Failed to collect identifiers for " + resourceUriStr
-                        + ": " + e.getClass().getSimpleName() + ": " + e.getMessage());
-                e.printStackTrace();
-            }
+            into.registerIdentifiers(sourceUri, resourcePath, tokens.identifiers());
         }
     }
 

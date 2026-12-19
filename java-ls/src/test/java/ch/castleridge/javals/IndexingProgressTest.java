@@ -86,8 +86,35 @@ class IndexingProgressTest {
         progress.begin();
         progress.fileIndexed("file:///x", 1, 1, 100);
         progress.onCacheHit("file:///x", 1, 1);
+        progress.onSourceStarted("file:///x", 1, 1);
+        progress.onSourceFinished("file:///x", 1, 1, 100);
         progress.end(null);
         assertTrue(client.params.isEmpty());
+    }
+
+    @Test
+    void reportsSourceStartAndFinishUnthrottled() {
+        RecordingClient client = new RecordingClient();
+        Either<String, Integer> token = Either.forLeft("index-lifecycle");
+        IndexingProgress progress = new IndexingProgress(client, token);
+        progress.begin();
+
+        String uri = "file:///src/main/java/";
+        progress.onSourceStarted(uri, 4, 12);
+        progress.fileIndexed(uri, 4, 12, 3);
+        progress.onSourceFinished(uri, 4, 12, 3);
+        progress.end(null);
+
+        List<WorkDoneProgressReport> reports = client.reports();
+        assertEquals(2, reports.size(), () -> "expected start and finish, got: " + reports);
+        assertEquals(IndexingProgress.startMessage(uri, 4, 12), reports.get(0).getMessage());
+        assertEquals(" (4 of 12)/start file:///src/main/java/ ", reports.get(0).getMessage());
+        assertEquals(33, reports.get(0).getPercentage());
+        assertEquals(IndexingProgress.doneMessage(uri, 4, 12, 3), reports.get(1).getMessage());
+        assertEquals(" (4 of 12)/done 3 file:///src/main/java/ ", reports.get(1).getMessage());
+        assertEquals(33, reports.get(1).getPercentage());
+        assertFalse(Boolean.TRUE.equals(reports.get(0).getCancellable()));
+        assertFalse(Boolean.TRUE.equals(reports.get(1).getCancellable()));
     }
 
     private static final class RecordingClient implements LanguageClient {

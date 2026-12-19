@@ -146,4 +146,60 @@ class EcjSourceIndexerSmokeTest {
                 RESOURCE_URI.equals(r.resourceUri()) || RESOURCE_URI.equals(r.resourcePath())),
                 "identifier used only inside a method body must still be indexed under diet parse");
     }
+
+    @Test
+    void unicodeEscapedHeaderIdentifierAndBodyIdentifierAreIndexed() {
+        Index index = new InMemoryIndex();
+        String resourceUri = "mem:///Escaped.java";
+        EcjSourceIndexer.index(
+                resourceUri,
+                SOURCE_URI,
+                """
+                        package p;
+
+                        public class Escaped {
+                            public int \\u0076alue = 1;
+                            public void run() {
+                                exclusivelyInBody();
+                            }
+                        }
+                        """,
+                index);
+
+        SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/Escaped");
+        assertNotNull(type);
+        assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("value")),
+                "unicode-escaped header identifier must survive token replay");
+        assertTrue(index.resourcesContaining("value").stream().anyMatch(r ->
+                resourceUri.equals(r.resourceUri()) || resourceUri.equals(r.resourcePath())));
+        assertTrue(index.resourcesContaining("exclusivelyInBody").stream().anyMatch(r ->
+                resourceUri.equals(r.resourceUri()) || resourceUri.equals(r.resourcePath())),
+                "identifier used only inside a method body must still be indexed");
+    }
+
+    @Test
+    void moduleRestrictedNamesAfterImportsRemainIdentifiers() {
+        Index index = new InMemoryIndex();
+        EcjSourceIndexer.index(
+                "mem:///Names.java",
+                SOURCE_URI,
+                """
+                        package p;
+
+                        import java.util.List;
+
+                        public class Names {
+                            public List to;
+                            public int with;
+                            public void open() {}
+                        }
+                        """,
+                index);
+
+        SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/Names");
+        assertNotNull(type);
+        assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("to")));
+        assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("with")));
+        assertTrue(java.util.Arrays.stream(type.methods()).anyMatch(m -> m.name().equals("open")));
+    }
 }

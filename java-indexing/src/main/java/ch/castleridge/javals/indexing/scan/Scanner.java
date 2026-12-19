@@ -259,81 +259,89 @@ public final class Scanner {
             ScanProgressListener progress, ConcurrentHashMap<String, AtomicLong> indexWorkNanos) {
         InputSource src = slot.source();
         String srcUri = src.sourceUri();
-
-        CacheKey cacheKey = cacheKeysBySourceUri.get(srcUri);
-        SourceFingerprint fp = null;
-        if (indexCache != null && cacheKey != null && !(src instanceof DirInput)) {
-            fp = SourceFingerprint.of(src);
-            if (fp != null) {
-                IdentifierIndexKind kind = identifierKindOf(into);
-                if (indexCache.tryLoadInto(cacheKey, fp, srcUri, kind, into)) {
-                    if (progress != null) {
-                        progress.onCacheHit(srcUri, slot.index(), slot.total());
+        AtomicInteger filesInSource = new AtomicInteger();
+        if (progress != null) {
+            progress.onSourceStarted(srcUri, slot.index(), slot.total());
+        }
+        try {
+            CacheKey cacheKey = cacheKeysBySourceUri.get(srcUri);
+            SourceFingerprint fp = null;
+            if (indexCache != null && cacheKey != null && !(src instanceof DirInput)) {
+                fp = SourceFingerprint.of(src);
+                if (fp != null) {
+                    IdentifierIndexKind kind = identifierKindOf(into);
+                    if (indexCache.tryLoadInto(cacheKey, fp, srcUri, kind, into)) {
+                        if (progress != null) {
+                            progress.onCacheHit(srcUri, slot.index(), slot.total());
+                        }
+                        return;
                     }
-                    return;
                 }
             }
-        }
 
-        Index temp = into.newEmpty();
-        List<ForkJoinTask<?>> indexTasks = new ArrayList<>();
-        AtomicInteger filesInSource = new AtomicInteger();
-        AutoCloseable walkLease = InputSource.NO_LEASE;
-        try {
+            Index temp = into.newEmpty();
+            List<ForkJoinTask<?>> indexTasks = new ArrayList<>();
+            AutoCloseable walkLease = InputSource.NO_LEASE;
             try {
-                walkLease = src.walk((relativePath, fileName, bytes) -> {
-                    ForkJoinTask<?> task = pool.submit(() -> {
-                        long t0 = System.nanoTime();
-                        try {
-                            // bytes.get() may inflate jar entries on this worker thread.
-                            indexers.indexOne(relativePath, srcUri, fileName, bytes.get(), temp);
-                            int n = filesInSource.incrementAndGet();
-                            if (progress != null) {
-                                progress.onFileIndexed(srcUri, slot.index(), slot.total(), n);
-                            }
-                        } catch (Throwable t) {
-                            failures.add(t);
-                        } finally {
-                            String ext = FileIndexerRegistry.extensionOf(fileName);
-                            if (!ext.isEmpty()) {
-                                indexWorkNanos.computeIfAbsent(ext, k -> new AtomicLong())
-                                        .addAndGet(System.nanoTime() - t0);
-                            }
-                        }
-                    });
-                    indexTasks.add(task);
-                });
-            } catch (Throwable t) {
-                System.err.println("Skipping unreadable source " + srcUri + ": "
-                        + t.getClass().getSimpleName() + ": " + t.getMessage());
-                failures.add(t);
-            }
-            for (ForkJoinTask<?> task : indexTasks) {
                 try {
-                    task.get();
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    failures.add(ie);
-                } catch (ExecutionException ee) {
-                    failures.add(ee.getCause() == null ? ee : ee.getCause());
+                    walkLease = src.walk((relativePath, fileName, bytes) -> {
+                        ForkJoinTask<?> task = pool.submit(() -> {
+                            long t0 = System.nanoTime();
+                            try {
+                                // bytes.get() may inflate jar entries on this worker thread.
+                                indexers.indexOne(relativePath, srcUri, fileName, bytes.get(), temp);
+                                int n = filesInSource.incrementAndGet();
+                                if (progress != null) {
+                                    progress.onFileIndexed(srcUri, slot.index(), slot.total(), n);
+                                }
+                            } catch (Throwable t) {
+                                failures.add(t);
+                            } finally {
+                                String ext = FileIndexerRegistry.extensionOf(fileName);
+                                if (!ext.isEmpty()) {
+                                    indexWorkNanos.computeIfAbsent(ext, k -> new AtomicLong())
+                                            .addAndGet(System.nanoTime() - t0);
+                                }
+                            }
+                        });
+                        indexTasks.add(task);
+                    });
+                } catch (Throwable t) {
+                    System.err.println("Skipping unreadable source " + srcUri + ": "
+                            + t.getClass().getSimpleName() + ": " + t.getMessage());
+                    failures.add(t);
+                }
+                for (ForkJoinTask<?> task : indexTasks) {
+                    try {
+                        task.get();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        failures.add(ie);
+                    } catch (ExecutionException ee) {
+                        failures.add(ee.getCause() == null ? ee : ee.getCause());
+                    }
+                }
+            } finally {
+                try {
+                    walkLease.close();
+                } catch (Exception closeEx) {
+                    failures.add(closeEx);
+                }
+            }
+            into.addAll(temp);
+            // Compact snapshot + low-priority async write: do not retain the temp
+            // index's secondary maps, and do not block the scan on encode/IO.
+            if (indexCache != null && cacheKey != null && temp instanceof InMemoryIndex mem) {
+                if (fp == null) {
+                    fp = SourceFingerprint.of(src);
+                }
+                if (fp != null) {
+                    indexCache.enqueueWrite(cacheKey, fp, CacheWritePayload.capture(mem));
                 }
             }
         } finally {
-            try {
-                walkLease.close();
-            } catch (Exception closeEx) {
-                failures.add(closeEx);
-            }
-        }
-        into.addAll(temp);
-        // Compact snapshot + low-priority async write: do not retain the temp
-        // index's secondary maps, and do not block the scan on encode/IO.
-        if (indexCache != null && cacheKey != null && temp instanceof InMemoryIndex mem) {
-            if (fp == null) {
-                fp = SourceFingerprint.of(src);
-            }
-            if (fp != null) {
-                indexCache.enqueueWrite(cacheKey, fp, CacheWritePayload.capture(mem));
+            if (progress != null) {
+                progress.onSourceFinished(srcUri, slot.index(), slot.total(), filesInSource.get());
             }
         }
     }

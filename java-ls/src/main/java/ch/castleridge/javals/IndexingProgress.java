@@ -118,6 +118,29 @@ final class IndexingProgress implements ScanProgressListener {
         notify(Either.forLeft(report));
     }
 
+    @Override
+    public void onSourceStarted(String sourceUri, int sourceIndex, int sourceCount) {
+        reportLifecycle(startMessage(sourceUri, sourceIndex, sourceCount), sourceIndex, sourceCount);
+    }
+
+    @Override
+    public void onSourceFinished(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
+        reportLifecycle(doneMessage(sourceUri, sourceIndex, sourceCount, filesInSource), sourceIndex, sourceCount);
+    }
+
+    private void reportLifecycle(String message, int sourceIndex, int sourceCount) {
+        if (token == null || client == null) {
+            return;
+        }
+        WorkDoneProgressReport report = new WorkDoneProgressReport();
+        report.setCancellable(false);
+        report.setMessage(message);
+        if (sourceCount > 0) {
+            report.setPercentage(Math.min(100, (sourceIndex * 100) / sourceCount));
+        }
+        notify(Either.forLeft(report));
+    }
+
     void end(String message) {
         if (token == null || client == null || !ended.compareAndSet(false, true)) {
             return;
@@ -137,6 +160,16 @@ final class IndexingProgress implements ScanProgressListener {
     static String cacheMessage(String sourceUri, int sourceIndex, int sourceCount) {
         String uri = sourceUri == null ? "" : sourceUri;
         return " (" + sourceIndex + " of " + sourceCount + ")/cache " + uri + " ";
+    }
+
+    static String startMessage(String sourceUri, int sourceIndex, int sourceCount) {
+        String uri = sourceUri == null ? "" : sourceUri;
+        return " (" + sourceIndex + " of " + sourceCount + ")/start " + uri + " ";
+    }
+
+    static String doneMessage(String sourceUri, int sourceIndex, int sourceCount, int filesInSource) {
+        String uri = sourceUri == null ? "" : sourceUri;
+        return " (" + sourceIndex + " of " + sourceCount + ")/done " + filesInSource + " " + uri + " ";
     }
 
     private void notify(Either<WorkDoneProgressNotification, Object> value) {
