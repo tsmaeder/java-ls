@@ -136,21 +136,24 @@ final class EcjSourceIndexerEngine {
                 DefaultErrorHandlingPolicies.ignoreAllProblems(),
                 options,
                 new DefaultProblemFactory());
-        EcjTokenBuffer tokens = EcjTokenBuffer.lex(source);
         Parser parser = new Parser(problemReporter, true);
-        parser.scanner = tokens.newReplayScanner();
+        EcjIdentifierScanner scanner = new EcjIdentifierScanner(options);
+        parser.scanner = scanner;
         CompilationResult result = new CompilationResult(
                 compilationUnit, 0, 0, options.maxProblemsPerUnit);
-        // Diet parse replays the buffered token stream; identifiers come from the same lex.
+        // Diet parse skips method/initializer bodies; the scanner tokenizes those
+        // regions so body-only identifiers are still collected.
         CompilationUnitDeclaration unit = parser.dietParse(compilationUnit, result);
-        if (unit == null) return;
+        scanner.drainRemaining();
 
-        List<TypeEntry> types = new ArrayList<>();
-        indexCompilationUnit(resourcePath, sourceUri, unit, types);
-        into.addAll(types);
+        if (unit != null) {
+            List<TypeEntry> types = new ArrayList<>();
+            indexCompilationUnit(resourcePath, sourceUri, unit, types);
+            into.addAll(types);
+        }
 
         if (resourceUriStr != null) {
-            into.registerIdentifiers(sourceUri, resourcePath, tokens.identifiers());
+            into.registerIdentifiers(sourceUri, resourcePath, scanner.identifiers());
         }
     }
 

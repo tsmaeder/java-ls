@@ -169,7 +169,7 @@ class EcjSourceIndexerSmokeTest {
         SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/Escaped");
         assertNotNull(type);
         assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("value")),
-                "unicode-escaped header identifier must survive token replay");
+                "unicode-escaped header identifier must still be indexed");
         assertTrue(index.resourcesContaining("value").stream().anyMatch(r ->
                 resourceUri.equals(r.resourceUri()) || resourceUri.equals(r.resourcePath())));
         assertTrue(index.resourcesContaining("exclusivelyInBody").stream().anyMatch(r ->
@@ -201,5 +201,36 @@ class EcjSourceIndexerSmokeTest {
         assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("to")));
         assertTrue(java.util.Arrays.stream(type.fields()).anyMatch(f -> f.name().equals("with")));
         assertTrue(java.util.Arrays.stream(type.methods()).anyMatch(m -> m.name().equals("open")));
+    }
+
+    @Test
+    void dietParseStillIndexesInitializerBodyIdentifiers() {
+        Index index = new InMemoryIndex();
+        String resourceUri = "mem:///InitOnly.java";
+        EcjSourceIndexer.index(
+                resourceUri,
+                SOURCE_URI,
+                """
+                        package p;
+
+                        public class InitOnly {
+                            static {
+                                exclusivelyInStaticInit();
+                            }
+                            {
+                                exclusivelyInInstanceInit();
+                            }
+                        }
+                        """,
+                index);
+
+        SourceTypeEntry type = (SourceTypeEntry) IndexTestUtils.get(index, "p/InitOnly");
+        assertNotNull(type);
+        assertTrue(index.resourcesContaining("exclusivelyInStaticInit").stream().anyMatch(r ->
+                resourceUri.equals(r.resourceUri()) || resourceUri.equals(r.resourcePath())),
+                "identifier used only inside a static initializer must still be indexed under diet parse");
+        assertTrue(index.resourcesContaining("exclusivelyInInstanceInit").stream().anyMatch(r ->
+                resourceUri.equals(r.resourceUri()) || resourceUri.equals(r.resourcePath())),
+                "identifier used only inside an instance initializer must still be indexed under diet parse");
     }
 }
