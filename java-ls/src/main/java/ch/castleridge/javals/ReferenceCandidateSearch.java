@@ -25,7 +25,7 @@ import ch.castleridge.javals.indexing.index.Index;
  * searches: identifier blooms, search scope, attached sources, and origin
  * visibility.
  */
-final class ReferenceCandidateSearch {
+public final class ReferenceCandidateSearch {
 
     private ReferenceCandidateSearch() {}
 
@@ -36,7 +36,7 @@ final class ReferenceCandidateSearch {
      * @param candidateCap max candidates after open docs + origin; {@code <= 0}
      *        means uncapped
      */
-    static Result find(
+    public static Result find(
             Index index,
             SymbolKey key,
             String queryUri,
@@ -117,7 +117,7 @@ final class ReferenceCandidateSearch {
                 searchScope);
     }
 
-    record Result(
+    public record Result(
             Set<String> candidates,
             int bloomHits,
             int visibilityFiltered,

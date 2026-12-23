@@ -12,7 +12,6 @@ package ch.castleridge.javals;
 
 import org.eclipse.lsp4j.jsonrpc.Launcher;
 import org.eclipse.lsp4j.launch.LSPLauncher;
-import org.eclipse.lsp4j.services.LanguageClient;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -51,14 +50,15 @@ public class App {
         JavaLanguageServer server = new JavaLanguageServer();
         
         // Create the launcher
-        Launcher<LanguageClient> launcher = LSPLauncher.createServerLauncher(
-            server, 
-            in, 
+        Launcher<JavaLanguageClient> launcher = Launcher.createLauncher(
+            server,
+            JavaLanguageClient.class,
+            in,
             out
         );
         
         // Connect the client proxy to the server
-        LanguageClient client = launcher.getRemoteProxy();
+        JavaLanguageClient client = launcher.getRemoteProxy();
         server.connect(client);
         
         // Start listening

@@ -13,7 +13,7 @@ package ch.castleridge.javals;
  * the JDK are included only when the matching flag is set. Open documents
  * are added by the caller and are not filtered here.
  */
-record ReferenceSearchScope(boolean inJars, boolean inJdk) {
+public record ReferenceSearchScope(boolean inJars, boolean inJdk) {
 
     static final ReferenceSearchScope DEFAULT = new ReferenceSearchScope(false, false);
 

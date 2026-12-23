@@ -89,6 +89,15 @@ class InitializationOptionsTest {
     }
 
     @Test
+    void mcpEnabledReadsBooleanAndObjectForms() {
+        assertFalse(InitializationOptions.mcpEnabled((Object) null));
+        assertFalse(InitializationOptions.mcpEnabled(Map.of()));
+        assertTrue(InitializationOptions.mcpEnabled(Map.of("mcp", true)));
+        assertTrue(InitializationOptions.mcpEnabled(Map.of("mcp", Map.of("enabled", true))));
+        assertFalse(InitializationOptions.mcpEnabled(Map.of("mcp", false)));
+    }
+
+    @Test
     void workspaceSymbolProviderOnlyWhenInvertedIndex() throws Exception {
         JavaLanguageServer bloomServer = new JavaLanguageServer();
         InitializeResult bloom = bloomServer.initialize(new InitializeParams()).get();

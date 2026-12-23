@@ -44,7 +44,10 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
     private final IndexService indexService;
     private final MbtService mbtService;
     private final WorkspaceBootstrap workspaceBootstrap;
+    private final ch.castleridge.javals.mcp.AgentQueryService queryService;
     private LanguageClient client;
+    private ch.castleridge.javals.mcp.McpHttpServer mcpServer;
+    private volatile boolean mcpEnabled;
     private int errorCode = 1;
     private volatile String compilerBackend = "javac";
     private volatile boolean watchedFilesDynamicRegistration;
@@ -68,6 +71,7 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
         this.workspaceBootstrap = new WorkspaceBootstrap();
         this.textDocumentService = new JavaTextDocumentService(this, indexService, mbtService);
         this.workspaceService = new JavaWorkspaceService(this);
+        this.queryService = new ch.castleridge.javals.mcp.AgentQueryService(this);
         indexService.addIndexChangedListener(this::rebindWorkspaceCompiler);
     }
 
@@ -88,6 +92,14 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
 
     public MbtService getMbtService() {
         return mbtService;
+    }
+
+    public Path workspacePath() {
+        return workspacePath;
+    }
+
+    public McpEndpointParams mcpEndpoint() {
+        return mcpServer == null ? null : mcpServer.endpoint();
     }
 
     /**
@@ -136,7 +148,10 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                 ch.castleridge.javals.indexing.source.SourceIndexer.of(backend.sourceIndexer()));
         indexService.setBytecodeIndexer(
                 ch.castleridge.javals.indexing.bytecode.BytecodeIndexer.of(backend.classIndexer()));
-        var identifierIndex = InitializationOptions.identifierIndex(params);
+        this.mcpEnabled = InitializationOptions.mcpEnabled(params);
+        var identifierIndex = mcpEnabled
+                ? IdentifierIndexKind.INVERTED
+                : InitializationOptions.identifierIndex(params);
         indexService.setIdentifierIndexKind(identifierIndex);
         boolean indexCache = InitializationOptions.indexCache(params);
         indexService.setIndexCacheEnabled(indexCache);
@@ -147,6 +162,10 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
                         + ", compiler=" + backend.compiler());
         logMessage(MessageType.Info, "Identifier index: " + identifierIndex.name().toLowerCase(Locale.ROOT));
         logMessage(MessageType.Info, "Index cache: " + (indexCache ? "enabled" : "disabled"));
+        logMessage(MessageType.Info, "MCP: " + (mcpEnabled ? "enabled" : "disabled"));
+        if (mcpEnabled) {
+            startMcpServer();
+        }
 
         List<Path> roots = WorkspaceBootstrap.workspaceRoots(params);
         this.workspaceRoots = List.copyOf(roots);
@@ -447,10 +466,50 @@ public class JavaLanguageServer implements LanguageServer, LanguageClientAware {
     }
 
     @Override
+    public void initialized(InitializedParams params) {
+        if (mcpEnabled && mcpServer != null) {
+            notifyMcpEndpoint(mcpServer.endpoint());
+        }
+    }
+
+    @Override
     public CompletableFuture<Object> shutdown() {
         errorCode = 0;
         mbtReloadScheduler.shutdownNow();
+        stopMcpServer();
         return CompletableFuture.completedFuture(null);
+    }
+
+    private void startMcpServer() {
+        try {
+            if (mcpServer == null) {
+                mcpServer = new ch.castleridge.javals.mcp.McpHttpServer(queryService);
+            }
+            McpEndpointParams endpoint = mcpServer.start();
+            logMessage(MessageType.Info, "MCP endpoint: " + endpoint.getUrl());
+            notifyMcpEndpoint(endpoint);
+        } catch (Exception e) {
+            logMessage(MessageType.Error, "Failed to start MCP endpoint: " + e.getMessage());
+            logException(e);
+        }
+    }
+
+    private void stopMcpServer() {
+        if (mcpServer != null) {
+            mcpServer.close();
+            mcpServer = null;
+        }
+    }
+
+    private void notifyMcpEndpoint(McpEndpointParams endpoint) {
+        if (endpoint == null || !(client instanceof JavaLanguageClient javalsClient)) {
+            return;
+        }
+        try {
+            javalsClient.mcpEndpoint(endpoint);
+        } catch (RuntimeException e) {
+            logMessage(MessageType.Warning, "Could not notify MCP endpoint: " + e.getMessage());
+        }
     }
 
     @Override

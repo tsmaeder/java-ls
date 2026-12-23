@@ -285,6 +285,28 @@ final class InitializationOptions {
     }
 
     /**
+     * Whether the editor MCP HTTP endpoint should start. Absent or non-boolean
+     * values yield {@code false}.
+     */
+    static boolean mcpEnabled(InitializeParams params) {
+        return mcpEnabled(optionsObject(params));
+    }
+
+    static boolean mcpEnabled(Object optionsRoot) {
+        if (!hasProperty(optionsRoot, "mcp")) {
+            return false;
+        }
+        Object mcp = getProperty(optionsRoot, "mcp");
+        if (mcp instanceof Map<?, ?> map) {
+            return readBoolean(map.get("enabled"), false);
+        }
+        if (mcp instanceof JsonObject json) {
+            return json.has("enabled") && readBoolean(json.get("enabled"), false);
+        }
+        return readBoolean(mcp, false);
+    }
+
+    /**
      * Identifier store used for candidate lookup ({@code bloom} or {@code inverted}).
      * Absent / blank / unknown values yield {@link IdentifierIndexKind#BLOOM}.
      */

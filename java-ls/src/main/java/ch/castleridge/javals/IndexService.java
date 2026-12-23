@@ -76,6 +76,8 @@ public final class IndexService {
     private volatile FileIndexerRegistry fileIndexers = FileIndexerRegistry.defaults();
     private volatile IdentifierIndexKind identifierIndexKind = IdentifierIndexKind.BLOOM;
     private volatile Map<String, CacheKey> cacheKeysBySourceUri = Map.of();
+    private volatile boolean indexing;
+    private volatile boolean indexFailed;
 
     public IndexService(JavaLanguageServer server) {
         this.server = server;
@@ -129,6 +131,16 @@ public final class IndexService {
     public Optional<Index> index() {
         Index i = state.get().index;
         return Optional.ofNullable(i);
+    }
+
+    /** {@code true} while a cold or incremental scan is running. */
+    public boolean indexing() {
+        return indexing;
+    }
+
+    /** {@code true} when the last cold or incremental scan failed. */
+    public boolean indexFailed() {
+        return indexFailed;
     }
 
     /**
@@ -234,6 +246,8 @@ public final class IndexService {
             return;
         }
         this.cacheKeysBySourceUri = cacheKeys == null ? Map.of() : Map.copyOf(cacheKeys);
+        indexing = true;
+        indexFailed = false;
         try {
             Index index = new InMemoryIndex(identifierIndexKind);
             index.addChangedListener(this::notifyIndexChanged);
@@ -256,9 +270,12 @@ public final class IndexService {
             }
             logScanResult(index, sources, scan, collector);
         } catch (RuntimeException e) {
+            indexFailed = true;
             StringWriter writer = new StringWriter();
             e.printStackTrace(new PrintWriter(writer));
             log(MessageType.Error, "Indexing failed: " + writer);
+        } finally {
+            indexing = false;
         }
     }
 
@@ -283,14 +300,19 @@ public final class IndexService {
             index(newSources, newRoots, this.cacheKeysBySourceUri);
             return;
         }
+        indexing = true;
+        indexFailed = false;
         try {
             CompletableFuture.runAsync(
                     () -> applyInputDeltaLocked(newSources, newRoots),
                     watchExecutor).join();
         } catch (RuntimeException e) {
+            indexFailed = true;
             StringWriter writer = new StringWriter();
             e.printStackTrace(new PrintWriter(writer));
             log(MessageType.Error, "Incremental indexing failed: " + writer);
+        } finally {
+            indexing = false;
         }
     }
 

@@ -34,6 +34,7 @@ import ch.castleridge.javals.analysis.AnalysisSession;
 import ch.castleridge.javals.analysis.AstAnalysisSession;
 import ch.castleridge.javals.analysis.AstDeclarationLocator;
 import ch.castleridge.javals.analysis.BackendFactory;
+import ch.castleridge.javals.analysis.FileUris;
 import ch.castleridge.javals.analysis.CallHierarchySupport;
 import ch.castleridge.javals.analysis.DocumentSymbolSupport;
 import ch.castleridge.javals.analysis.HoverInfo;
@@ -97,7 +98,7 @@ public class JavaTextDocumentService implements TextDocumentService {
         this.referencesCandidateCap = referencesCandidateCap;
     }
 
-    int referencesCandidateCap() {
+    public int referencesCandidateCap() {
         return referencesCandidateCap;
     }
 
@@ -818,6 +819,33 @@ public class JavaTextDocumentService implements TextDocumentService {
      * Diet-parse (or reuse a cached attributed AST) for workspace-symbol search.
      * Package-visible for {@link JavaWorkspaceService}.
      */
+    public String textForQuery(String uri) {
+        return textForUri(preferOpenUri(uri));
+    }
+
+    public AnalysisSession sessionForQuery(String uri) {
+        return sessionForUri(preferOpenUri(uri));
+    }
+
+    public CompilationUnit compilationUnitForQuery(String uri) {
+        return compilationUnitForWorkspaceSymbol(preferOpenUri(uri));
+    }
+
+    public Collection<String> openDocumentUris() {
+        return documents.keySet();
+    }
+
+    public String preferOpenUri(String uri) {
+        if (uri == null) return null;
+        if (documents.containsKey(uri)) return uri;
+        for (String open : documents.keySet()) {
+            if (FileUris.sameFile(open, uri)) {
+                return open;
+            }
+        }
+        return uri;
+    }
+
     CompilationUnit compilationUnitForWorkspaceSymbol(String uri) {
         CachedCompile cached = compileCache.get(uri);
         if (cached != null
