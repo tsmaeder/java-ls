@@ -25,6 +25,8 @@ import org.eclipse.lsp4j.DocumentSymbol;
 import org.eclipse.lsp4j.Location;
 import org.eclipse.lsp4j.Position;
 import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.SymbolInformation;
+import org.eclipse.lsp4j.SymbolKind;
 import org.eclipse.lsp4j.TypeHierarchyItem;
 
 import ch.castleridge.javals.JavaLanguageServer;
@@ -33,29 +35,37 @@ import ch.castleridge.javals.MbtService;
 import ch.castleridge.javals.ReferenceCandidateSearch;
 import ch.castleridge.javals.ReferenceSearchScope;
 import ch.castleridge.javals.analysis.AnalysisSession;
-import ch.castleridge.javals.analysis.AstSignatures;
+import ch.castleridge.javals.analysis.AstAnalysisSession;
+import ch.castleridge.javals.analysis.AstPositions;
+import ch.castleridge.javals.analysis.AstResolvedSymbol;
+import ch.castleridge.javals.analysis.AttachedSource;
 import ch.castleridge.javals.analysis.DocumentSymbolSupport;
-import ch.castleridge.javals.analysis.FileUris;
 import ch.castleridge.javals.analysis.HoverInfo;
 import ch.castleridge.javals.analysis.JavadocMarkdown;
 import ch.castleridge.javals.analysis.ResolvedSymbol;
+import ch.castleridge.javals.analysis.WorkspaceSymbolSupport;
+import ch.castleridge.javals.ast.AstVisitor;
 import ch.castleridge.javals.ast.CompilationUnit;
+import ch.castleridge.javals.ast.EnumConstantSymbol;
+import ch.castleridge.javals.ast.FieldSymbol;
+import ch.castleridge.javals.ast.Identifier;
+import ch.castleridge.javals.ast.LocalSymbol;
+import ch.castleridge.javals.ast.MethodSymbol;
+import ch.castleridge.javals.ast.ModuleSymbol;
+import ch.castleridge.javals.ast.PackageSymbol;
+import ch.castleridge.javals.ast.RecordComponentSymbol;
+import ch.castleridge.javals.ast.Symbol;
 import ch.castleridge.javals.ast.SymbolKey;
-import ch.castleridge.javals.classpath.ClasspathOrder;
+import ch.castleridge.javals.ast.TypeDeclKind;
+import ch.castleridge.javals.ast.TypeSymbol;
+import ch.castleridge.javals.ast.TypeVarSymbol;
 import ch.castleridge.javals.indexing.identifier.IdentifierNameMatcher;
+import ch.castleridge.javals.indexing.identifier.IdentifierResource;
 import ch.castleridge.javals.indexing.index.Index;
 import ch.castleridge.javals.indexing.index.UriCoding;
-import ch.castleridge.javals.indexing.model.ClassFileTypeEntry;
-import ch.castleridge.javals.indexing.model.FieldEntry;
-import ch.castleridge.javals.indexing.model.MethodEntry;
-import ch.castleridge.javals.indexing.model.SourceTypeEntry;
-import ch.castleridge.javals.indexing.model.Type;
-import ch.castleridge.javals.indexing.model.TypeDeclKind;
-import ch.castleridge.javals.indexing.model.TypeEntry;
-import ch.castleridge.javals.indexing.model.TypeRef;
 
 /**
- * Name-first workspace queries for the editor MCP tools.
+ * Position-first workspace queries for the editor MCP tools.
  */
 public final class AgentQueryService {
 
@@ -86,7 +96,8 @@ public final class AgentQueryService {
         return out.toString();
     }
 
-    public String search(String query, Integer limit, boolean inJars, boolean inJdk) {
+    public String search(String query, String mode, Integer limit, Integer offset,
+                         boolean inJars, boolean inJdk) {
         String warming = warmingHint();
         if (warming != null && server.getIndexService().index().isEmpty()) {
             return warming;
@@ -95,136 +106,243 @@ public final class AgentQueryService {
         if (index == null) {
             return warming == null ? "no matches: index is not available" : warming;
         }
-        int cap = cap(limit);
         String q = query == null ? "" : query.trim();
-        List<Hit> hits = new ArrayList<>();
-        String packageJvm = q.replace('.', '/');
-        if (!q.isEmpty() && index.hasPackage(packageJvm)) {
-            for (TypeEntry entry : index.listPackage(packageJvm, false)) {
-                if (!inScope(entry, inJars, inJdk)) continue;
-                hits.add(Hit.type(entry));
-                if (hits.size() >= cap) break;
-            }
-        }
-        for (TypeEntry entry : index.all()) {
-            if (hits.size() >= cap) break;
-            if (!inScope(entry, inJars, inJdk)) continue;
-            String simple = simpleName(entry.jvmName());
-            String qualified = dottedName(entry.jvmName());
-            if (q.isEmpty() || IdentifierNameMatcher.matches(q, simple)
-                    || qualified.toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
-                Hit typeHit = Hit.type(entry);
-                if (hits.stream().noneMatch(existing -> existing.sameSymbol(typeHit))) {
-                    hits.add(typeHit);
-                }
-            }
-            if (!q.isEmpty()) {
-                for (FieldEntry field : entry.fields()) {
-                    if (field != null && IdentifierNameMatcher.matches(q, field.name())) {
-                        hits.add(Hit.field(entry, field));
-                    }
-                }
-                for (MethodEntry method : entry.methods()) {
-                    if (method != null && IdentifierNameMatcher.matches(q, displayMethodName(method))) {
-                        hits.add(Hit.method(entry, method));
-                    }
-                }
-            }
-            if (hits.size() >= cap) break;
-        }
-        if (hits.isEmpty()) {
-            return noMatches(warming, "no matches for " + (q.isEmpty() ? "<blank query>" : q));
-        }
-        StringBuilder out = new StringBuilder();
-        int shown = Math.min(cap, hits.size());
-        for (int i = 0; i < shown; i++) {
-            if (i > 0) out.append('\n');
-            out.append(formatHit(hits.get(i)));
-        }
-        if (hits.size() > shown) {
-            out.append("\ntruncated: ").append(hits.size() - shown).append(" more; raise limit");
-        }
-        return out.toString();
+        String searchMode = mode == null || mode.isBlank()
+                ? "declarations"
+                : mode.trim().toLowerCase(Locale.ROOT);
+        return switch (searchMode) {
+            case "declarations" -> searchDeclarations(index, q, limit, offset, inJars, inJdk, warming);
+            case "mentions" -> searchMentions(index, q, limit, offset, inJars, inJdk, warming);
+            default -> "error: mode must be declarations or mentions";
+        };
     }
 
-    public String typeOutline(String name, boolean inJars, boolean inJdk) {
+    public String outline(String file, String name) {
         String warming = warmingHint();
-        Index index = server.getIndexService().index().orElse(null);
-        if (index == null) {
-            return warming == null ? "no matches: index is not available" : warming;
+        if (warming != null && server.getIndexService().index().isEmpty()) {
+            return warming;
         }
-        List<TypeEntry> matches = findTypes(index, name, inJars, inJdk);
-        if (matches.isEmpty()) {
-            return noMatches(warming, "no matches for type " + name);
+        String uri = resolveUri(file);
+        if (uri == null) {
+            return "error: file is required";
         }
-        if (ambiguousTypes(matches)) {
-            return candidates(matches);
+        CompilationUnit cu = documents().compilationUnitForQuery(uri);
+        if (cu == null) {
+            return "error: cannot read " + file;
         }
+        List<DocumentSymbol> roots = DocumentSymbolSupport.from(cu);
+        String filter = name == null ? "" : name.trim();
         StringBuilder out = new StringBuilder();
-        Set<String> seen = new LinkedHashSet<>();
-        for (TypeEntry entry : matches) {
-            if (!seen.add(entry.jvmName())) continue;
-            if (out.length() > 0) out.append("\n\n");
-            out.append(formatType(entry));
+        appendOutline(out, roots, uri, 0, filter);
+        if (out.isEmpty()) {
+            return noMatches(warming, filter.isEmpty()
+                    ? "no matches in " + displayPath(uri)
+                    : "no matches for " + filter + " in " + displayPath(uri));
         }
         return out.toString();
     }
 
-    public String resolve(String name, String contextFile, boolean inJars, boolean inJdk) {
-        Resolved resolved = resolveSymbol(name, contextFile, inJars, inJdk);
-        if (resolved.message != null) return resolved.message;
+    public String at(String file, Integer line, Integer column, boolean javadoc) {
+        Bound bound = bind(file, line, column);
+        if (bound.message != null) return bound.message;
         StringBuilder out = new StringBuilder();
-        out.append(resolved.qualifiedName).append('\n');
-        out.append("kind: ").append(resolved.kind).append('\n');
-        for (TargetView view : resolved.views) {
-            out.append("target: ").append(view.targetId).append('\n');
-            if (view.location != null) {
-                out.append("file: ").append(view.location).append('\n');
+        out.append("at: ").append(formatLocation(bound.uri, bound.position)).append('\n');
+        out.append("name: ").append(bound.symbol.simpleName()).append('\n');
+        out.append("kind: ").append(kindOf(bound.symbol)).append('\n');
+        HoverInfo hover = bound.session.hoverInfo(bound.symbol).orElse(null);
+        if (hover != null && hover.signature() != null && !hover.signature().isBlank()) {
+            out.append("signature: ").append(hover.signature()).append('\n');
+        }
+        Location definition = bound.session.definitionOf(bound.symbol).orElse(null);
+        if (definition != null) {
+            out.append("definition: ").append(formatLocation(definition.getUri(), definition.getRange())).append('\n');
+        }
+        String origin = bound.symbol.originResourceUri().orElse(null);
+        if (origin != null && !origin.isBlank()) {
+            String originPath = displayPath(origin);
+            String usePath = displayPath(bound.uri);
+            if (!originPath.equals(usePath)) {
+                out.append("origin: ").append(originPath).append('\n');
             }
-            if (view.signature != null && !view.signature.isBlank()) {
-                out.append("signature: ").append(view.signature).append('\n');
-            }
-            if (view.javadoc != null && !view.javadoc.isBlank()) {
-                out.append(view.javadoc).append('\n');
-            }
+        }
+        String target = targetId(bound.uri);
+        if (target != null) {
+            out.append("target: ").append(target).append('\n');
+        }
+        if (javadoc && hover != null && hover.hasJavadoc()) {
+            out.append(JavadocMarkdown.toMarkdown(hover.javadoc())).append('\n');
         }
         return out.toString().stripTrailing();
     }
 
-    public String references(String name, String contextFile, Integer limit, Integer offset,
-                             boolean inJars, boolean inJdk) {
-        Resolved resolved = resolveSymbol(name, contextFile, inJars, inJdk);
-        if (resolved.message != null) return resolved.message;
-        if (resolved.symbol == null || resolved.session == null) {
-            return "no matches: could not resolve " + name;
-        }
-        List<LabeledLocation> locations = findReferences(resolved, inJars, inJdk);
+    public String references(String file, Integer line, Integer column,
+                             Integer limit, Integer offset, boolean inJars, boolean inJdk) {
+        Bound bound = bind(file, line, column);
+        if (bound.message != null) return bound.message;
+        List<LabeledLocation> locations = findReferences(bound, inJars, inJdk);
         return formatLocations(locations, cap(limit), offset == null ? 0 : Math.max(0, offset));
     }
 
-    public String hierarchy(String name, String direction, String contextFile,
+    public String hierarchy(String file, Integer line, Integer column, String direction,
                             boolean inJars, boolean inJdk) {
         String dir = direction == null ? "" : direction.trim().toLowerCase(Locale.ROOT);
-        Resolved resolved = resolveSymbol(name, contextFile, inJars, inJdk);
-        if (resolved.message != null) return resolved.message;
+        Bound bound = bind(file, line, column);
+        if (bound.message != null) return bound.message;
         return switch (dir) {
-            case "supertypes", "subtypes" -> typeHierarchy(resolved, dir);
-            case "callers", "callees" -> callHierarchy(resolved, dir, inJars, inJdk);
+            case "supertypes", "subtypes" -> typeHierarchy(bound, dir);
+            case "callers", "callees" -> callHierarchy(bound, dir, inJars, inJdk);
             default -> "error: direction must be supertypes, subtypes, callers, or callees";
         };
     }
 
-    private String typeHierarchy(Resolved resolved, String direction) {
-        if (resolved.position == null || resolved.session == null) {
-            return "no matches: type hierarchy needs a resolved type";
+    private String searchDeclarations(Index index, String query, Integer limit, Integer offset,
+                                      boolean inJars, boolean inJdk, String warming) {
+        if (!index.supportsResourcesMatching()) {
+            return "error: declaration search needs the inverted identifier index";
         }
-        Optional<TypeHierarchyItem> root = resolved.session.prepareTypeHierarchy(resolved.position);
+        int cap = cap(limit);
+        int from = offset == null ? 0 : Math.max(0, offset);
+        int need = from + cap + 1;
+        List<SymbolInformation> symbols = new ArrayList<>();
+        Map<String, String> sourceJars = server.getMbtService().sourceJarByBinaryJar();
+        JavaTextDocumentService docs = documents();
+        for (IdentifierResource entry : index.resourcesMatching(query, 0)) {
+            if (!inSearchScope(entry, inJars, inJdk)) continue;
+            String candidateUri = resolveJavaUri(entry, sourceJars);
+            if (candidateUri == null) continue;
+            CompilationUnit cu = docs.compilationUnitForQuery(candidateUri);
+            if (cu == null) continue;
+            if (WorkspaceSymbolSupport.collectMatching(cu, candidateUri, query, need, symbols)) {
+                break;
+            }
+        }
+        if (symbols.isEmpty()) {
+            return noMatches(warming, "no matches for " + (query.isEmpty() ? "<blank query>" : query));
+        }
+        return formatPage(formatDeclarations(symbols), from, cap);
+    }
+
+    private String searchMentions(Index index, String query, Integer limit, Integer offset,
+                                  boolean inJars, boolean inJdk, String warming) {
+        String simple = simpleQuery(query);
+        if (simple.isEmpty()) {
+            return "error: query is required";
+        }
+        int cap = cap(limit);
+        int from = offset == null ? 0 : Math.max(0, offset);
+        int need = from + cap + 1;
+        List<String> hits = new ArrayList<>();
+        Map<String, String> sourceJars = server.getMbtService().sourceJarByBinaryJar();
+        JavaTextDocumentService docs = documents();
+        for (IdentifierResource entry : index.resourcesContaining(simple)) {
+            if (hits.size() >= need) break;
+            if (!inSearchScope(entry, inJars, inJdk)) continue;
+            String candidateUri = resolveJavaUri(entry, sourceJars);
+            if (candidateUri == null) continue;
+            CompilationUnit cu = analyzedUnit(docs, candidateUri);
+            if (cu == null) continue;
+            collectMentions(cu, candidateUri, simple, need, hits);
+        }
+        if (hits.isEmpty()) {
+            return noMatches(warming, "no matches for " + simple);
+        }
+        return formatPage(hits, from, cap);
+    }
+
+    private static CompilationUnit analyzedUnit(JavaTextDocumentService docs, String uri) {
+        AnalysisSession session = docs.sessionForQuery(uri);
+        if (session instanceof AstAnalysisSession ast && ast.isUsable()) {
+            return ast.compilationUnit();
+        }
+        return docs.compilationUnitForQuery(uri);
+    }
+
+    private void collectMentions(CompilationUnit cu, String uri, String simple, int need, List<String> hits) {
+        cu.accept(new AstVisitor() {
+            @Override
+            public void visitIdentifier(Identifier ident) {
+                if (hits.size() >= need) return;
+                if (ident == null || !simple.equals(ident.name())) return;
+                if (ident.range() == null || !ident.range().isPresent()) return;
+                Position position = AstPositions.positionAt(cu.source(), ident.range().start());
+                hits.add(simple + " " + formatLocation(uri, position));
+            }
+        });
+    }
+
+    private List<String> formatDeclarations(List<SymbolInformation> symbols) {
+        List<String> lines = new ArrayList<>();
+        for (SymbolInformation symbol : symbols) {
+            if (symbol == null || symbol.getLocation() == null) continue;
+            StringBuilder line = new StringBuilder();
+            line.append(kindName(symbol.getKind())).append(' ').append(symbol.getName());
+            if (symbol.getContainerName() != null && !symbol.getContainerName().isBlank()) {
+                line.append(" in ").append(symbol.getContainerName());
+            }
+            line.append(' ').append(formatLocation(symbol.getLocation().getUri(), symbol.getLocation().getRange()));
+            lines.add(line.toString());
+        }
+        return lines;
+    }
+
+    private void appendOutline(StringBuilder out, List<DocumentSymbol> symbols, String uri,
+                               int depth, String filter) {
+        if (symbols == null) return;
+        for (DocumentSymbol symbol : symbols) {
+            if (symbol == null) continue;
+            boolean match = filter.isEmpty()
+                    || IdentifierNameMatcher.matches(filter, symbol.getName());
+            if (match) {
+                if (out.length() > 0) out.append('\n');
+                out.append("  ".repeat(depth))
+                        .append(kindName(symbol.getKind())).append(' ')
+                        .append(symbol.getName()).append(' ')
+                        .append(formatLocation(uri, selection(symbol)));
+            }
+            appendOutline(out, symbol.getChildren(), uri, match || filter.isEmpty() ? depth + 1 : depth, filter);
+        }
+    }
+
+    private Bound bind(String file, Integer line, Integer column) {
+        String warming = warmingHint();
+        if (server.getIndexService().index().isEmpty()) {
+            return Bound.error(warming == null ? "no matches: index is not available" : warming);
+        }
+        if (file == null || file.isBlank()) {
+            return Bound.error("error: file is required");
+        }
+        if (line == null || column == null || line < 1 || column < 1) {
+            return Bound.error("error: line and column are required and 1-based");
+        }
+        String uri = resolveUri(file);
+        if (uri == null) {
+            return Bound.error("error: cannot resolve " + file);
+        }
+        JavaTextDocumentService docs = documents();
+        if (docs.textForQuery(uri) == null && docs.compilationUnitForQuery(uri) == null) {
+            return Bound.error("error: cannot read " + file);
+        }
+        AnalysisSession session = docs.sessionForQuery(uri);
+        if (session == null || !session.isUsable()) {
+            return Bound.error(noMatches(warming, "no matches: could not analyze " + displayPath(uri)));
+        }
+        Position position = new Position(line - 1, column - 1);
+        Optional<ResolvedSymbol> resolved = session.resolveAt(position);
+        if (resolved.isEmpty()) {
+            return Bound.error(noMatches(warming, "no matches: no symbol at "
+                    + displayPath(uri) + ":" + line + ":" + column));
+        }
+        return new Bound(null, uri, position, session, resolved.get());
+    }
+
+    private String typeHierarchy(Bound bound, String direction) {
+        Optional<TypeHierarchyItem> root = bound.session.prepareTypeHierarchy(bound.position);
         if (root.isEmpty()) {
-            return "no matches: " + resolved.qualifiedName + " is not a type";
+            return "no matches: " + bound.symbol.simpleName() + " is not a type";
         }
         List<TypeHierarchyItem> items = "supertypes".equals(direction)
-                ? resolved.session.typeHierarchySupertypes(root.get())
-                : resolved.session.typeHierarchySubtypes(root.get(), server.getMbtService()::classPathFor);
+                ? bound.session.typeHierarchySupertypes(root.get())
+                : bound.session.typeHierarchySubtypes(root.get(), server.getMbtService()::classPathFor);
         if (items == null || items.isEmpty()) {
             return "no matches";
         }
@@ -239,17 +357,14 @@ public final class AgentQueryService {
         return out.toString();
     }
 
-    private String callHierarchy(Resolved resolved, String direction, boolean inJars, boolean inJdk) {
-        if (resolved.position == null || resolved.session == null) {
-            return "no matches: call hierarchy needs a resolved method";
-        }
-        Optional<CallHierarchyItem> root = resolved.session.prepareCallHierarchy(resolved.position);
+    private String callHierarchy(Bound bound, String direction, boolean inJars, boolean inJdk) {
+        Optional<CallHierarchyItem> root = bound.session.prepareCallHierarchy(bound.position);
         if (root.isEmpty()) {
-            return "no matches: " + resolved.qualifiedName + " is not a method";
+            return "no matches: " + bound.symbol.simpleName() + " is not a method";
         }
         StringBuilder out = new StringBuilder();
         if ("callees".equals(direction)) {
-            List<CallHierarchyOutgoingCall> calls = resolved.session.outgoingCalls(root.get());
+            List<CallHierarchyOutgoingCall> calls = bound.session.outgoingCalls(root.get());
             if (calls == null || calls.isEmpty()) return "no matches";
             for (CallHierarchyOutgoingCall call : calls) {
                 if (call == null || call.getTo() == null) continue;
@@ -260,15 +375,15 @@ public final class AgentQueryService {
             }
             return out.toString();
         }
-        SymbolKey key = resolved.symbol.key();
-        List<SymbolKey> matchKeys = resolved.session.callHierarchyMatchKeys(key);
+        SymbolKey key = bound.symbol.key();
+        List<SymbolKey> matchKeys = bound.session.callHierarchyMatchKeys(key);
         if (matchKeys == null || matchKeys.isEmpty()) matchKeys = List.of(key);
         ReferenceSearchScope scope = new ReferenceSearchScope(inJars, inJdk);
         Index index = server.getIndexService().index().orElse(null);
         ReferenceCandidateSearch.Result search = ReferenceCandidateSearch.find(
                 index,
                 key,
-                resolved.uri,
+                bound.uri,
                 server.getMbtService().sourceJarByBinaryJar(),
                 server.getMbtService()::classPathFor,
                 scope,
@@ -289,19 +404,15 @@ public final class AgentQueryService {
         if (seen.isEmpty()) return "no matches";
         for (String line : seen.keySet()) {
             if (out.length() > 0) out.append('\n');
-            String target = null;
             out.append(line);
-            if (target != null) {
-                // kept for format stability
-            }
         }
         return out.toString();
     }
 
-    private List<LabeledLocation> findReferences(Resolved resolved, boolean inJars, boolean inJdk) {
+    private List<LabeledLocation> findReferences(Bound bound, boolean inJars, boolean inJdk) {
         List<LabeledLocation> out = new ArrayList<>();
-        ResolvedSymbol symbol = resolved.symbol;
-        AnalysisSession session = resolved.session;
+        ResolvedSymbol symbol = bound.symbol;
+        AnalysisSession session = bound.session;
         if (symbol.fileLocal()) {
             for (Location location : session.referencesInUnit(symbol)) {
                 out.add(label(location));
@@ -314,7 +425,7 @@ public final class AgentQueryService {
         ReferenceCandidateSearch.Result search = ReferenceCandidateSearch.find(
                 index,
                 key,
-                resolved.uri,
+                bound.uri,
                 server.getMbtService().sourceJarByBinaryJar(),
                 server.getMbtService()::classPathFor,
                 scope,
@@ -333,323 +444,42 @@ public final class AgentQueryService {
         Set<String> seen = new LinkedHashSet<>();
         for (Location location : found) {
             LabeledLocation labeled = label(location);
-            String id = labeled.target + "|" + labeled.pathLine + "|" + labeled.snippet;
+            String id = labeled.target + "|" + labeled.handle + "|" + labeled.snippet;
             if (seen.add(id)) out.add(labeled);
         }
         return out;
     }
 
-    private Resolved resolveSymbol(String name, String contextFile, boolean inJars, boolean inJdk) {
-        String warming = warmingHint();
-        Index index = server.getIndexService().index().orElse(null);
-        if (index == null) {
-            return Resolved.error(warming == null ? "no matches: index is not available" : warming);
-        }
-        ParsedName parsed = ParsedName.parse(name);
-        if (parsed == null) {
-            return Resolved.error("error: name is required");
-        }
-        List<Hit> hits = findNamedSymbols(index, parsed, inJars, inJdk);
-        if (contextFile != null && !contextFile.isBlank()) {
-            hits = filterByContext(hits, contextFile);
-        }
-        if (hits.isEmpty()) {
-            return Resolved.error(noMatches(warming, "no matches for " + name));
-        }
-        if (hits.size() > 1 && !parsed.qualified) {
-            return Resolved.error(candidateHits(hits));
-        }
-        if (ambiguousHits(hits)) {
-            return Resolved.error(candidateHits(hits));
-        }
-        Hit hit = hits.get(0);
-        String uri = navigableUri(hit.entry);
-        JavaTextDocumentService docs = documents();
-        CompilationUnit cu = uri == null ? null : docs.compilationUnitForQuery(uri);
-        Position position = positionOf(cu, hit);
-        AnalysisSession session = uri == null ? null : docs.sessionForQuery(uri);
-        ResolvedSymbol symbol = null;
-        if (session != null && session.isUsable() && position != null) {
-            symbol = session.resolveAt(position).orElse(null);
-        }
-        List<TargetView> views = targetViews(hit, session, symbol);
-        return new Resolved(null, hit.displayName(), hit.kind(), uri, position, session, symbol, views);
-    }
-
-    private List<TargetView> targetViews(Hit hit, AnalysisSession session, ResolvedSymbol symbol) {
-        List<TargetView> views = new ArrayList<>();
-        Map<String, MbtService.Target> targets = server.getMbtService().targets();
-        HoverInfo hover = session != null && symbol != null
-                ? session.hoverInfo(symbol).orElse(null)
-                : null;
-        String signature = hover != null ? hover.signature() : hit.signature();
-        String javadoc = hover != null && hover.hasJavadoc()
-                ? JavadocMarkdown.toMarkdown(hover.javadoc())
-                : null;
-        Location definition = session != null && symbol != null
-                ? session.definitionOf(symbol).orElse(null)
-                : null;
-        String location = definition != null
-                ? formatLocation(definition.getUri(), definition.getRange())
-                : formatHitLocation(hit);
-        if (targets.isEmpty()) {
-            views.add(new TargetView("workspace", location, signature, javadoc));
-            return views;
-        }
-        Set<String> seenWinners = new LinkedHashSet<>();
-        for (MbtService.Target target : targets.values()) {
-            TypeEntry winner = target.classpath().pick(
-                    server.getIndexService().index().orElseThrow().getAll(hit.entry.jvmName()),
-                    TypeEntry::sourceUri);
-            if (winner == null) continue;
-            String winnerKey = winner.sourceUri() + "|" + winner.resourceUri();
-            if (!seenWinners.add(target.id() + "|" + winnerKey) && views.stream().anyMatch(v -> v.targetId.equals(target.id()))) {
-                continue;
-            }
-            if (!FileUris.sameFile(winner.resourceUri(), hit.entry.resourceUri())
-                    && !Objects.equals(winner.sourceUri(), hit.entry.sourceUri())
-                    && hit.entry.jvmName().equals(winner.jvmName())
-                    && hit.memberName == null) {
-                views.add(new TargetView(target.id(), formatTypeLocation(winner),
-                        dottedName(winner.jvmName()), null));
-                continue;
-            }
-            if (target.classpath().contains(hit.entry.sourceUri())
-                    || target.classpath() == ClasspathOrder.UNRESTRICTED) {
-                views.add(new TargetView(target.id(), location, signature, javadoc));
-            }
-        }
-        if (views.isEmpty()) {
-            views.add(new TargetView("workspace", location, signature, javadoc));
-        }
-        return views;
-    }
-
-    private List<Hit> findNamedSymbols(Index index, ParsedName parsed, boolean inJars, boolean inJdk) {
-        List<Hit> hits = new ArrayList<>();
-        if (parsed.member == null) {
-            for (TypeEntry entry : findTypes(index, parsed.owner, inJars, inJdk)) {
-                hits.add(Hit.type(entry));
-            }
-            if (hits.isEmpty() && !parsed.owner.contains(".")) {
-                for (TypeEntry entry : index.all()) {
-                    if (!inScope(entry, inJars, inJdk)) continue;
-                    for (FieldEntry field : entry.fields()) {
-                        if (field != null && parsed.owner.equals(field.name())) {
-                            hits.add(Hit.field(entry, field));
-                        }
-                    }
-                    for (MethodEntry method : entry.methods()) {
-                        if (method != null && methodMatches(method, parsed.owner, parsed.signature)) {
-                            hits.add(Hit.method(entry, method));
-                        }
-                    }
-                }
-            }
-            return hits;
-        }
-        Iterable<TypeEntry> owners = parsed.owner == null || parsed.owner.isBlank()
-                ? index.all()
-                : findTypes(index, parsed.owner, inJars, inJdk);
-        for (TypeEntry entry : owners) {
-            if (!inScope(entry, inJars, inJdk)) continue;
-            for (FieldEntry field : entry.fields()) {
-                if (field != null && parsed.member.equals(field.name()) && parsed.signature == null) {
-                    hits.add(Hit.field(entry, field));
-                }
-            }
-            for (MethodEntry method : entry.methods()) {
-                if (method != null && methodMatches(method, parsed.member, parsed.signature)) {
-                    hits.add(Hit.method(entry, method));
-                }
-            }
-        }
-        return hits;
-    }
-
-    private List<TypeEntry> findTypes(Index index, String name, boolean inJars, boolean inJdk) {
-        if (name == null || name.isBlank()) return List.of();
-        String trimmed = name.trim();
-        List<TypeEntry> direct = lookupJvmName(index, trimmed.replace('.', '/'), inJars, inJdk);
-        if (!direct.isEmpty()) return direct;
-        List<TypeEntry> simple = new ArrayList<>();
-        for (TypeEntry entry : index.all()) {
-            if (!inScope(entry, inJars, inJdk)) continue;
-            if (simpleName(entry.jvmName()).equals(trimmed)
-                    || dottedName(entry.jvmName()).equals(trimmed)) {
-                simple.add(entry);
-            }
-        }
-        return simple;
-    }
-
-    private boolean inScope(TypeEntry entry, boolean inJars, boolean inJdk) {
+    private boolean inSearchScope(IdentifierResource entry, boolean inJars, boolean inJdk) {
         if (entry == null) return false;
+        String sourceUri = entry.sourceUri();
+        String path = entry.resourcePath();
+        if (path == null) return false;
+        if (sourceUri != null && sourceUri.startsWith("jdk:")) return inJdk;
+        if (sourceUri != null && sourceUri.startsWith("jar:")) return inJars;
         String uri = entry.resourceUri();
-        if (uri == null) return false;
-        boolean attached = server.getMbtService().isAttachedSource(uri);
-        boolean jdk = uri.contains("/lib/src.zip") || uri.startsWith("jrt:")
-                || (entry.sourceUri() != null && entry.sourceUri().startsWith("jrt:"));
-        if (jdk) return inJdk;
-        if (attached || uri.startsWith("jar:")) return inJars;
-        return uri.endsWith(".java") || uri.endsWith(".kt")
-                || (entry instanceof SourceTypeEntry);
+        if (uri != null && server.getMbtService().isAttachedSource(uri)) return inJars;
+        return path.endsWith(".java") || path.endsWith(".kt");
     }
 
-    private boolean ambiguousTypes(List<TypeEntry> matches) {
-        Set<String> names = new LinkedHashSet<>();
-        for (TypeEntry entry : matches) {
-            names.add(entry.jvmName());
+    private static String resolveJavaUri(IdentifierResource entry, Map<String, String> sourceJars) {
+        if (entry == null) return null;
+        String path = entry.resourcePath();
+        if (path == null) return null;
+        if (path.endsWith(".java")) {
+            return entry.resourceUri();
         }
-        return names.size() > 1;
-    }
-
-    private boolean ambiguousHits(List<Hit> hits) {
-        Set<String> keys = new LinkedHashSet<>();
-        for (Hit hit : hits) {
-            keys.add(hit.displayName() + "|" + hit.signature());
-        }
-        return keys.size() > 1;
-    }
-
-    private List<Hit> filterByContext(List<Hit> hits, String contextFile) {
-        Path context = resolveContext(contextFile);
-        if (context == null) return hits;
-        String uri = context.toUri().toString();
-        ClasspathOrder classpath = server.getMbtService().classPathFor(uri);
-        List<Hit> visible = new ArrayList<>();
-        for (Hit hit : hits) {
-            if (classpath.contains(hit.entry.sourceUri())) {
-                visible.add(hit);
-            }
-        }
-        return visible.isEmpty() ? hits : visible;
-    }
-
-    private Path resolveContext(String contextFile) {
-        try {
-            Path path = Path.of(contextFile);
-            if (!path.isAbsolute() && server.workspacePath() != null) {
-                path = server.workspacePath().resolve(path);
-            }
-            return path.toAbsolutePath().normalize();
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private String formatType(TypeEntry entry) {
-        StringBuilder out = new StringBuilder();
-        out.append(dottedName(entry.jvmName())).append('\n');
-        out.append("kind: ").append(kindOf(entry)).append('\n');
-        out.append("file: ").append(formatTypeLocation(entry)).append('\n');
-        if (entry.superRef() != null) {
-            out.append("extends: ").append(AstSignatures.typeString(entry.superRef())).append('\n');
-        }
-        if (entry.interfaceRefs().length > 0) {
-            out.append("implements:");
-            for (Type iface : entry.interfaceRefs()) {
-                out.append(' ').append(AstSignatures.typeString(iface));
-            }
-            out.append('\n');
-        }
-        if (entry.fields().length > 0) {
-            out.append("fields:\n");
-            for (FieldEntry field : entry.fields()) {
-                if (field == null) continue;
-                out.append("  ").append(AstSignatures.typeString(field.type()))
-                        .append(' ').append(field.name()).append('\n');
-            }
-        }
-        if (entry.methods().length > 0) {
-            out.append("methods:\n");
-            for (MethodEntry method : entry.methods()) {
-                if (method == null) continue;
-                out.append("  ").append(AstSignatures.method(method)).append('\n');
-            }
-        }
-        String[] nested = entry.innerTypeJvmNames();
-        if (nested != null && nested.length > 0) {
-            out.append("nested:\n");
-            for (String name : nested) {
-                if (name == null || name.isBlank()) continue;
-                out.append("  ").append(dottedName(name)).append('\n');
-            }
-        }
-        List<TypeEntry> duplicates = server.getIndexService().index()
-                .map(index -> index.getAll(entry.jvmName()))
-                .orElse(List.of());
-        if (duplicates.size() > 1) {
-            out.append("duplicates:\n");
-            for (TypeEntry duplicate : duplicates) {
-                if (duplicate == null) continue;
-                out.append("  ").append(formatTypeLocation(duplicate)).append('\n');
-            }
-        }
-        return out.toString().stripTrailing();
-    }
-
-    private String formatHit(Hit hit) {
-        return hit.displayName() + " " + hit.kind() + " " + formatHitLocation(hit)
-                + (hit.signature() == null || hit.signature().isBlank() ? "" : " " + hit.signature());
-    }
-
-    private String formatHitLocation(Hit hit) {
-        return formatTypeLocation(hit.entry);
-    }
-
-    private String formatTypeLocation(TypeEntry entry) {
-        String uri = navigableUri(entry);
-        CompilationUnit cu = uri == null ? null : documents().compilationUnitForQuery(uri);
-        Position position = positionOf(cu, Hit.type(entry));
-        return formatLocation(uri == null ? entry.resourceUri() : uri,
-                position == null ? null : new Range(position, position));
-    }
-
-    private String navigableUri(TypeEntry entry) {
-        String uri = entry.resourceUri();
-        if (uri != null && (uri.endsWith(".java") || uri.endsWith(".kt"))) {
-            return documents().preferOpenUri(uri);
-        }
-        return uri;
-    }
-
-    private Position positionOf(CompilationUnit cu, Hit hit) {
-        if (cu == null) return new Position(0, 0);
-        List<DocumentSymbol> roots = DocumentSymbolSupport.from(cu);
-        DocumentSymbol found = findSymbol(roots, hit);
-        if (found == null) return new Position(0, 0);
-        Range range = found.getSelectionRange() != null ? found.getSelectionRange() : found.getRange();
-        return range == null ? new Position(0, 0) : range.getStart();
-    }
-
-    private DocumentSymbol findSymbol(List<DocumentSymbol> symbols, Hit hit) {
-        if (symbols == null) return null;
-        for (DocumentSymbol symbol : symbols) {
-            if (symbol == null) continue;
-            if (hit.memberName == null && simpleName(hit.entry.jvmName()).equals(symbol.getName())) {
-                return symbol;
-            }
-            if (hit.memberName != null && hit.memberName.equals(symbol.getName())
-                    && (hit.signature == null || signatureMatches(symbol, hit.signature))) {
-                return symbol;
-            }
-            DocumentSymbol nested = findSymbol(symbol.getChildren(), hit);
-            if (nested != null) return nested;
+        if (path.endsWith(".class")) {
+            return AttachedSource.javaUri(entry.resourceUri(), entry.sourceUri(), sourceJars).orElse(null);
         }
         return null;
     }
 
-    private static boolean signatureMatches(DocumentSymbol symbol, String signature) {
-        String detail = symbol.getDetail();
-        return detail == null || signature == null || detail.contains(signature) || signature.contains(symbol.getName());
-    }
-
     private LabeledLocation label(Location location) {
         String uri = location == null ? null : UriCoding.decode(location.getUri());
-        String pathLine = formatLocation(uri, location == null ? null : location.getRange());
+        String handle = formatLocation(uri, location == null ? null : location.getRange());
         String snippet = snippet(uri, location);
-        return new LabeledLocation(targetId(uri), pathLine, snippet);
+        return new LabeledLocation(targetId(uri), handle, snippet);
     }
 
     private String snippet(String uri, Location location) {
@@ -677,7 +507,7 @@ public final class AgentQueryService {
             } else if (out.length() > 0) {
                 out.append('\n');
             }
-            out.append(hit.pathLine);
+            out.append(hit.handle);
             if (hit.snippet != null && !hit.snippet.isBlank()) {
                 out.append(": ").append(hit.snippet);
             }
@@ -689,15 +519,39 @@ public final class AgentQueryService {
         return out.toString();
     }
 
-    String formatLocation(String uri, Range range) {
+    private static String formatPage(List<String> lines, int offset, int limit) {
+        int from = Math.min(offset, lines.size());
+        int to = Math.min(lines.size(), from + limit);
+        StringBuilder out = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            if (out.length() > 0) out.append('\n');
+            out.append(lines.get(i));
+        }
+        if (to < lines.size()) {
+            out.append("\ntruncated: ").append(lines.size() - to)
+                    .append(" more; pass offset=").append(to);
+        }
+        return out.toString();
+    }
+
+    private String formatLocation(String uri, Range range) {
+        Position start = range == null ? null : range.getStart();
+        return formatLocation(uri, start);
+    }
+
+    private String formatLocation(String uri, Position position) {
         String path = displayPath(uri);
-        int line = range == null || range.getStart() == null ? 1 : range.getStart().getLine() + 1;
-        return path + ":" + line;
+        int line = position == null ? 1 : position.getLine() + 1;
+        int column = position == null ? 1 : position.getCharacter() + 1;
+        return path + ":" + line + ":" + column;
     }
 
     private String displayPath(String uri) {
         if (uri == null || uri.isBlank()) return "<unknown>";
         String decoded = UriCoding.decode(uri);
+        if (decoded.startsWith("jar:") || decoded.startsWith("jrt:")) {
+            return decoded;
+        }
         try {
             Path path = Path.of(URI.create(decoded.contains("://") || decoded.startsWith("file:")
                     ? decoded : Path.of(decoded).toUri().toString()));
@@ -711,31 +565,29 @@ public final class AgentQueryService {
         }
     }
 
+    private String resolveUri(String file) {
+        if (file == null || file.isBlank()) return null;
+        String trimmed = file.trim();
+        String decoded = UriCoding.decode(trimmed);
+        if (decoded.startsWith("jar:") || decoded.startsWith("file:") || decoded.startsWith("jrt:")) {
+            return decoded;
+        }
+        try {
+            Path path = Path.of(trimmed);
+            if (!path.isAbsolute() && server.workspacePath() != null) {
+                path = server.workspacePath().resolve(path);
+            }
+            return path.toAbsolutePath().normalize().toUri().toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private String targetId(String uri) {
         if (uri == null) return null;
         return server.getMbtService().targetFor(UriCoding.decode(uri))
                 .map(MbtService.Target::id)
                 .orElse(null);
-    }
-
-    private String candidates(List<TypeEntry> matches) {
-        StringBuilder out = new StringBuilder("ambiguous name; retry with a qualified name:\n");
-        Set<String> seen = new LinkedHashSet<>();
-        for (TypeEntry entry : matches) {
-            String line = dottedName(entry.jvmName()) + " " + kindOf(entry) + " " + formatTypeLocation(entry);
-            if (seen.add(line)) out.append(line).append('\n');
-        }
-        return out.toString().stripTrailing();
-    }
-
-    private String candidateHits(List<Hit> hits) {
-        StringBuilder out = new StringBuilder("ambiguous name; retry with a qualified name or signature:\n");
-        Set<String> seen = new LinkedHashSet<>();
-        for (Hit hit : hits) {
-            String line = formatHit(hit);
-            if (seen.add(line)) out.append(line).append('\n');
-        }
-        return out.toString().stripTrailing();
     }
 
     private String warmingHint() {
@@ -754,21 +606,6 @@ public final class AgentQueryService {
         return null;
     }
 
-    private List<TypeEntry> lookupJvmName(Index index, String jvmName, boolean inJars, boolean inJdk) {
-        List<TypeEntry> found = new ArrayList<>();
-        String candidate = jvmName;
-        while (candidate != null && !candidate.isBlank()) {
-            for (TypeEntry entry : index.getAll(candidate)) {
-                if (inScope(entry, inJars, inJdk)) found.add(entry);
-            }
-            if (!found.isEmpty()) return found;
-            int slash = candidate.lastIndexOf('/');
-            if (slash < 0) break;
-            candidate = candidate.substring(0, slash) + "$" + candidate.substring(slash + 1);
-        }
-        return found;
-    }
-
     private static String noMatches(String warming, String message) {
         if (warming != null) return warming + "\n" + message;
         return message;
@@ -779,155 +616,59 @@ public final class AgentQueryService {
         return Math.min(limit, 500);
     }
 
-    private static String simpleName(String jvmName) {
-        if (jvmName == null) return "";
-        int slash = jvmName.lastIndexOf('/');
-        String simple = slash < 0 ? jvmName : jvmName.substring(slash + 1);
-        int dollar = simple.lastIndexOf('$');
-        return dollar < 0 ? simple : simple.substring(dollar + 1);
+    private static String simpleQuery(String query) {
+        if (query == null) return "";
+        String text = query.trim();
+        int dot = text.lastIndexOf('.');
+        return dot < 0 ? text : text.substring(dot + 1);
     }
 
-    static String dottedName(String jvmName) {
-        if (jvmName == null) return "";
-        return jvmName.replace('/', '.').replace('$', '.');
+    private static Range selection(DocumentSymbol symbol) {
+        if (symbol.getSelectionRange() != null) return symbol.getSelectionRange();
+        return symbol.getRange();
     }
 
-    private static String kindOf(TypeEntry entry) {
-        if (entry instanceof SourceTypeEntry source && source.declKind() != TypeDeclKind.UNKNOWN) {
-            return source.declKind().name().toLowerCase(Locale.ROOT);
-        }
-        int modifiers = entry instanceof ClassFileTypeEntry cf ? cf.modifiers()
-                : entry instanceof SourceTypeEntry src ? src.modifiers() : 0;
-        if ((modifiers & 0x2000) != 0) return "annotation";
-        if ((modifiers & 0x4000) != 0) return "enum";
-        if ((modifiers & 0x0200) != 0) return "interface";
-        return "class";
+    private static String kindName(SymbolKind kind) {
+        if (kind == null) return "symbol";
+        return kind.name().toLowerCase(Locale.ROOT).replace('_', ' ');
     }
 
-    private static String displayMethodName(MethodEntry method) {
-        return "<init>".equals(method.name()) ? simpleGuess(method) : method.name();
+    private static String kindOf(ResolvedSymbol resolved) {
+        if (resolved instanceof AstResolvedSymbol ast && ast.symbol() != null) {
+            return kindOf(ast.symbol());
+        }
+        return "symbol";
     }
 
-    private static String simpleGuess(MethodEntry method) {
-        return method.name();
+    private static String kindOf(Symbol symbol) {
+        return switch (symbol) {
+            case TypeSymbol type -> kindOf(type.kind());
+            case MethodSymbol method -> method.constructor() ? "constructor" : "method";
+            case FieldSymbol ignored -> "field";
+            case RecordComponentSymbol ignored -> "field";
+            case EnumConstantSymbol ignored -> "enum constant";
+            case LocalSymbol ignored -> "local";
+            case PackageSymbol ignored -> "package";
+            case TypeVarSymbol ignored -> "type parameter";
+            case ModuleSymbol ignored -> "module";
+        };
     }
 
-    private static boolean methodMatches(MethodEntry method, String name, String signature) {
-        String methodName = "<init>".equals(method.name()) ? name : method.name();
-        boolean nameOk = "<init>".equals(method.name())
-                ? true
-                : name.equals(method.name());
-        if (!"<init>".equals(method.name()) && !name.equals(method.name())) {
-            return false;
-        }
-        if ("<init>".equals(method.name()) && name != null && !name.isBlank()
-                && !"<init>".equals(name) && !name.equals(method.name())) {
-            // constructor queried by type simple name handled elsewhere
-        }
-        if (!nameOk && !"<init>".equals(method.name())) return false;
-        if (!"<init>".equals(method.name()) && !name.equals(method.name())) return false;
-        if (signature == null || signature.isBlank()) {
-            return "<init>".equals(method.name()) ? "<init>".equals(name) || name.equals(method.name())
-                    : name.equals(method.name());
-        }
-        return signatureCompatible(method, signature);
-    }
-
-    private static boolean signatureCompatible(MethodEntry method, String signature) {
-        String normalized = signature.replace(" ", "");
-        String actual = AstSignatures.method(method).replace(" ", "");
-        if (actual.equals(normalized) || actual.endsWith(normalized) || normalized.endsWith(actual)) {
-            return true;
-        }
-        int open = normalized.indexOf('(');
-        int close = normalized.lastIndexOf(')');
-        if (open < 0 || close < open) return false;
-        String params = normalized.substring(open + 1, close);
-        Type[] types = method.paramTypes();
-        if (params.isEmpty()) return types.length == 0;
-        String[] parts = params.split(",");
-        if (parts.length != types.length) return false;
-        for (int i = 0; i < parts.length; i++) {
-            String expected = parts[i];
-            String actualType = AstSignatures.typeString(types[i]).replace(" ", "");
-            String simple = actualType;
-            int dot = simple.lastIndexOf('.');
-            if (dot >= 0) simple = simple.substring(dot + 1);
-            if (!actualType.equals(expected) && !simple.equals(expected)
-                    && !actualType.endsWith("." + expected)) {
-                return false;
-            }
-        }
-        return true;
+    private static String kindOf(TypeDeclKind kind) {
+        if (kind == null) return "class";
+        return kind.name().toLowerCase(Locale.ROOT);
     }
 
     private JavaTextDocumentService documents() {
         return (JavaTextDocumentService) server.getTextDocumentService();
     }
 
-    private record Hit(TypeEntry entry, String memberName, String signature, String kind) {
-        static Hit type(TypeEntry entry) {
-            return new Hit(entry, null, AgentQueryService.dottedName(entry.jvmName()), kindOf(entry));
-        }
-
-        static Hit field(TypeEntry owner, FieldEntry field) {
-            return new Hit(owner, field.name(),
-                    AstSignatures.typeString(field.type()) + " " + field.name(), "field");
-        }
-
-        static Hit method(TypeEntry owner, MethodEntry method) {
-            String name = "<init>".equals(method.name()) ? simpleName(owner.jvmName()) : method.name();
-            return new Hit(owner, name, AstSignatures.method(method),
-                    "<init>".equals(method.name()) ? "constructor" : "method");
-        }
-
-        String displayName() {
-            String type = AgentQueryService.dottedName(entry.jvmName());
-            return memberName == null ? type : type + "." + memberName;
-        }
-
-        boolean sameSymbol(Hit other) {
-            return other != null
-                    && Objects.equals(entry.jvmName(), other.entry.jvmName())
-                    && Objects.equals(entry.sourceUri(), other.entry.sourceUri())
-                    && Objects.equals(memberName, other.memberName)
-                    && Objects.equals(signature, other.signature);
+    private record Bound(String message, String uri, Position position,
+                         AnalysisSession session, ResolvedSymbol symbol) {
+        static Bound error(String message) {
+            return new Bound(message, null, null, null, null);
         }
     }
 
-    private record ParsedName(String owner, String member, String signature, boolean qualified) {
-        static ParsedName parse(String raw) {
-            if (raw == null || raw.isBlank()) return null;
-            String text = raw.trim();
-            String signature = null;
-            int open = text.indexOf('(');
-            if (open >= 0) {
-                signature = text.substring(open);
-                text = text.substring(0, open);
-            }
-            boolean qualified = text.contains(".");
-            int lastDot = text.lastIndexOf('.');
-            if (lastDot < 0) {
-                return new ParsedName(signature == null ? text : "", signature == null ? null : text, signature, false);
-            }
-            String owner = text.substring(0, lastDot);
-            String member = text.substring(lastDot + 1);
-            if (signature != null) {
-                return new ParsedName(owner, member, signature, true);
-            }
-            return new ParsedName(text, null, null, true);
-        }
-    }
-
-    private record Resolved(String message, String qualifiedName, String kind, String uri,
-                            Position position, AnalysisSession session, ResolvedSymbol symbol,
-                            List<TargetView> views) {
-        static Resolved error(String message) {
-            return new Resolved(message, null, null, null, null, null, null, List.of());
-        }
-    }
-
-    private record TargetView(String targetId, String location, String signature, String javadoc) {}
-
-    private record LabeledLocation(String target, String pathLine, String snippet) {}
+    private record LabeledLocation(String target, String handle, String snippet) {}
 }

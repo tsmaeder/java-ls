@@ -176,7 +176,7 @@ Settings are passed by the client in LSP `initialize` → `initializationOptions
 
 In [vscode-javals](https://github.com/tsmaeder/vscode-javals), these map to `javals.references.inJars`, `javals.references.inJdk`, `javals.identifierIndex`, `javals.indexCache`, `javals.backend.sourceIndexer`, `javals.backend.classIndexer`, `javals.backend.compiler`, `javals.importers`, `javals.maven.generatedSourceRules`, and `javals.mcp.enabled`. Changing `references.*`, `referencesCandidateCap`, or `workspaceSymbolCap` takes effect on the next `workspace/didChangeConfiguration` notification. Changing `identifierIndex`, `indexCache`, `backend.*`, `importers`, `maven.generatedSourceRules`, or `mcp` still requires restarting the language server.
 
-When `javals.mcp.enabled` is true, vscode-javals registers the language server's MCP endpoint with the editor. IDE agents can then call `java_status`, `java_search`, `java_type`, `java_resolve`, `java_references`, and `java_hierarchy`.
+When `javals.mcp.enabled` is true, vscode-javals registers the language server's MCP endpoint with the editor. IDE agents can then call `java_status`, `java_search`, `java_outline`, `java_at`, `java_references`, and `java_hierarchy`. Symbol tools take `file` plus 1-based `line` and `column` and return `file:line:col` handles.
 
 ## Use with VS Code / Cursor ([vscode-javals](https://github.com/tsmaeder/vscode-javals))
 

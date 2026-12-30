@@ -6,7 +6,18 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased] <tbd>
 
-## 0.1.0 2026-11-02
+- Added workspace symbol search (`workspace/symbol`) when `identifierIndex` is `inverted`
+- Added selectable identifier index via `identifierIndex`: `bloom` (default) or `inverted` for exact candidate lookup in find-references and subtype search
+- Added `workspaceSymbolCap` to limit `workspace/symbol` results
+- Added on-disk index cache for dependency jars and JDK modules under `~/.javals/index-cache` (`indexCache`, default on)
+- Added optional localhost MCP endpoint (`mcp`) for IDE agents: `java_status`, `java_search`, `java_outline`, `java_at`, `java_references`, and `java_hierarchy`. Enabling MCP selects the inverted identifier index
+- Run build-system importers in parallel
+- Made call hierarchy include calls through overridden superclass and interface methods
+- Made type hierarchy use each file's compile classpath, including subtypes in reverse dependents
+- Improved indexing speed, including parallel jar reads and faster source parsers
+- Required `--add-exports jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED` when launching the server
+
+## 0.1.1 2026-11-12
 
 - Added Gradle importer as default importer (`gradle-extractor.jar`)
 - Extracted Maven importer to sibling repo `maven-extractor`; default jar renamed to `maven-extractor.jar`

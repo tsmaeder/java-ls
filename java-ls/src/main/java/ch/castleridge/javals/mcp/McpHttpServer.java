@@ -14,6 +14,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,7 +34,7 @@ import com.sun.net.httpserver.HttpServer;
 import ch.castleridge.javals.McpEndpointParams;
 
 /**
- * Localhost Streamable-HTTP MCP server exposing name-first Java query tools.
+ * Localhost Streamable-HTTP MCP server exposing position-first Java query tools.
  */
 public final class McpHttpServer implements AutoCloseable {
 
@@ -173,44 +174,53 @@ public final class McpHttpServer implements AutoCloseable {
         JsonArray tools = new JsonArray();
         tools.add(tool("java_status",
                 "Report whether the Java index is ready, including type counts.",
-                Map.of()));
+                props(),
+                List.of()));
         tools.add(tool("java_search",
-                "Find Java types and members by name. Prefer this over grep for symbols.",
-                Map.of(
-                        "query", prop("string", "Type or member name, or substring"),
+                "Discover Java symbols. mode=declarations finds definitions; mode=mentions finds identifier uses, including JDK types used in the workspace. Returns file:line:col handles.",
+                props(
+                        "query", prop("string", "Type, member, or identifier name"),
+                        "mode", prop("string", "declarations (default) or mentions"),
                         "limit", prop("integer", "Max hits, default 50"),
-                        "inJars", prop("boolean", "Include dependency jars"),
-                        "inJdk", prop("boolean", "Include the JDK"))));
-        tools.add(tool("java_type",
-                "Return a compact declaration outline for a type from the index.",
-                Map.of(
-                        "name", prop("string", "Simple or qualified type name"),
-                        "inJars", prop("boolean", "Include dependency jars"),
-                        "inJdk", prop("boolean", "Include the JDK"))));
-        tools.add(tool("java_resolve",
-                "Resolve a named symbol to its declaration, signature, and javadoc.",
-                Map.of(
-                        "name", prop("string", "Type, field, or method; overloads use signatures"),
-                        "contextFile", prop("string", "Optional source file for classpath visibility"),
-                        "inJars", prop("boolean", "Include dependency jars"),
-                        "inJdk", prop("boolean", "Include the JDK"))));
+                        "offset", prop("integer", "Start offset for pagination"),
+                        "inJars", prop("boolean", "Include dependency jars in search scope"),
+                        "inJdk", prop("boolean", "Include the JDK in search scope")),
+                List.of("query")));
+        tools.add(tool("java_outline",
+                "Return a compact file outline with file:line:col selection handles.",
+                props(
+                        "file", prop("string", "Workspace-relative path, absolute path, or source URI"),
+                        "name", prop("string", "Optional member or type name filter")),
+                List.of("file")));
+        tools.add(tool("java_at",
+                "Bind the symbol at a file position to its kind, signature, and definition handle.",
+                props(
+                        "file", prop("string", "Workspace-relative path, absolute path, or source URI"),
+                        "line", prop("integer", "1-based line"),
+                        "column", prop("integer", "1-based column"),
+                        "javadoc", prop("boolean", "Include javadoc; default false")),
+                List.of("file", "line", "column")));
         tools.add(tool("java_references",
-                "Find precise references to a named symbol as path:line: source line.",
-                Map.of(
-                        "name", prop("string", "Type, field, or method; overloads use signatures"),
-                        "contextFile", prop("string", "Optional source file for classpath visibility"),
+                "Find precise references to the symbol at a file position as file:line:col plus the source line.",
+                props(
+                        "file", prop("string", "Workspace-relative path, absolute path, or source URI"),
+                        "line", prop("integer", "1-based line"),
+                        "column", prop("integer", "1-based column"),
                         "limit", prop("integer", "Page size, default 50"),
                         "offset", prop("integer", "Start offset for pagination"),
-                        "inJars", prop("boolean", "Include dependency jars"),
-                        "inJdk", prop("boolean", "Include the JDK"))));
+                        "inJars", prop("boolean", "Also search dependency jars"),
+                        "inJdk", prop("boolean", "Also search JDK sources")),
+                List.of("file", "line", "column")));
         tools.add(tool("java_hierarchy",
-                "Type or call hierarchy for a named symbol.",
-                Map.of(
-                        "name", prop("string", "Type or method name"),
+                "Type or call hierarchy for the symbol at a file position.",
+                props(
+                        "file", prop("string", "Workspace-relative path, absolute path, or source URI"),
+                        "line", prop("integer", "1-based line"),
+                        "column", prop("integer", "1-based column"),
                         "direction", prop("string", "supertypes, subtypes, callers, or callees"),
-                        "contextFile", prop("string", "Optional source file for classpath visibility"),
-                        "inJars", prop("boolean", "Include dependency jars"),
-                        "inJdk", prop("boolean", "Include the JDK"))));
+                        "inJars", prop("boolean", "Also search dependency jars"),
+                        "inJdk", prop("boolean", "Also search JDK sources")),
+                List.of("file", "line", "column", "direction")));
         result.add("tools", tools);
         return result;
     }
@@ -226,20 +236,21 @@ public final class McpHttpServer implements AutoCloseable {
             text = switch (name) {
                 case "java_status" -> queries.status();
                 case "java_search" -> queries.search(
-                        stringArg(args, "query"), intArg(args, "limit"),
+                        stringArg(args, "query"), stringArg(args, "mode"),
+                        intArg(args, "limit"), intArg(args, "offset"),
                         boolArg(args, "inJars"), boolArg(args, "inJdk"));
-                case "java_type" -> queries.typeOutline(
-                        stringArg(args, "name"), boolArg(args, "inJars"), boolArg(args, "inJdk"));
-                case "java_resolve" -> queries.resolve(
-                        stringArg(args, "name"), stringArg(args, "contextFile"),
-                        boolArg(args, "inJars"), boolArg(args, "inJdk"));
+                case "java_outline" -> queries.outline(
+                        stringArg(args, "file"), stringArg(args, "name"));
+                case "java_at" -> queries.at(
+                        stringArg(args, "file"), intArg(args, "line"), intArg(args, "column"),
+                        boolArg(args, "javadoc"));
                 case "java_references" -> queries.references(
-                        stringArg(args, "name"), stringArg(args, "contextFile"),
+                        stringArg(args, "file"), intArg(args, "line"), intArg(args, "column"),
                         intArg(args, "limit"), intArg(args, "offset"),
                         boolArg(args, "inJars"), boolArg(args, "inJdk"));
                 case "java_hierarchy" -> queries.hierarchy(
-                        stringArg(args, "name"), stringArg(args, "direction"),
-                        stringArg(args, "contextFile"),
+                        stringArg(args, "file"), intArg(args, "line"), intArg(args, "column"),
+                        stringArg(args, "direction"),
                         boolArg(args, "inJars"), boolArg(args, "inJdk"));
                 default -> {
                     error = true;
@@ -332,7 +343,8 @@ public final class McpHttpServer implements AutoCloseable {
         }
     }
 
-    private static JsonObject tool(String name, String description, Map<String, JsonObject> properties) {
+    private static JsonObject tool(String name, String description, Map<String, JsonObject> properties,
+                                   List<String> requiredNames) {
         JsonObject tool = new JsonObject();
         tool.addProperty("name", name);
         tool.addProperty("description", description);
@@ -344,12 +356,20 @@ public final class McpHttpServer implements AutoCloseable {
             props.add(entry.getKey(), entry.getValue());
         }
         schema.add("properties", props);
-        if (properties.containsKey("query")) required.add("query");
-        if (properties.containsKey("name")) required.add("name");
-        if (properties.containsKey("direction")) required.add("direction");
+        for (String requiredName : requiredNames) {
+            required.add(requiredName);
+        }
         if (!required.isEmpty()) schema.add("required", required);
         tool.add("inputSchema", schema);
         return tool;
+    }
+
+    private static Map<String, JsonObject> props(Object... keysAndValues) {
+        Map<String, JsonObject> props = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
+            props.put((String) keysAndValues[i], (JsonObject) keysAndValues[i + 1]);
+        }
+        return props;
     }
 
     private static JsonObject prop(String type, String description) {
